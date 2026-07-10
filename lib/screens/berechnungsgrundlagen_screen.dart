@@ -1,195 +1,76 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
+import '../widgets/app_ui.dart';
+
 class BerechnungsgrundlagenScreen extends StatelessWidget {
   const BerechnungsgrundlagenScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final codeStyle = theme.textTheme.bodyMedium?.copyWith(
-      fontFamily: 'monospace',
-      color: theme.colorScheme.primary,
-      fontWeight: FontWeight.bold,
-    );
-
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Berechnungsgrundlagen'),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _InfoCard(
-            icon: Icons.local_gas_station,
-            iconColor: Colors.orange,
-            title: 'Berechneter Verbrauch',
-            children: [
-              _FormulaBox(
-                formula: 'Getankte Liter ÷ Trip-km × 100',
-                codeStyle: codeStyle,
-              ),
-              const SizedBox(height: 8),
-              _ExampleBox(
-                example: '58,4 L ÷ 608,8 km × 100 = 9,59 l/100km',
-                codeStyle: codeStyle,
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Misst den Kraftstoff seit dem letzten Tankvorgang — inkl. Standheizung, Reserveverbräuche und sonstiger Verbräuche, die der Bordcomputer nicht erfasst.',
-              ),
-            ],
+      appBar: AppBar(title: const Text('Berechnungen')),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.page,
+            AppSpacing.xs,
+            AppSpacing.page,
+            AppSpacing.xxl,
           ),
-          _InfoCard(
-            icon: Icons.speed,
-            iconColor: Colors.blue,
-            title: 'Bordcomputer-Verbrauch',
-            children: [
-              const Text(
-                'Was der Tacho anzeigt — wird beim Tankvorgang manuell eingetragen.',
-              ),
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.info_outline,
-                      size: 16,
-                      color: theme.colorScheme.onSurfaceVariant),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Zeigt meist weniger an als der berechnete Wert — Messungenauigkeiten und Standheizung werden vom BC oft nicht vollständig erfasst.',
-                      style: TextStyle(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          _InfoCard(
-            icon: Icons.trending_down,
-            iconColor: Colors.green,
-            title: 'Ø Verbrauch (gewichtet)',
-            children: [
-              _FormulaBox(
-                formula: 'Summe aller Liter ÷ Summe aller Trip-km × 100',
-                codeStyle: codeStyle,
-              ),
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.warning_amber_rounded,
-                      size: 16, color: Colors.amber),
-                  const SizedBox(width: 6),
-                  const Expanded(
-                    child: Text(
-                      'NICHT der einfache Mittelwert der Einzelwerte — gewichtet nach Fahrstrecke. Lange Fahrten haben mehr Einfluss als kurze.',
-                      style: TextStyle(fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          _InfoCard(
-            icon: Icons.computer,
-            iconColor: Colors.cyan,
-            title: 'Ø Bordcomputer',
-            children: [
-              const Text(
-                'Arithmetischer Mittelwert aller BC-Einträge.',
-              ),
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.info_outline,
-                      size: 16,
-                      color: theme.colorScheme.onSurfaceVariant),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Nur Einträge mit vorhandenem BC-Wert fließen ein.',
-                      style: TextStyle(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          _InfoCard(
-            icon: Icons.calendar_month,
-            iconColor: Colors.purple,
-            title: 'Jährlicher / Monatlicher Verbrauch',
-            children: [
-              _FormulaBox(
-                formula:
-                    'Summe Liter (Zeitraum) ÷ Summe Trip-km (Zeitraum) × 100',
-                codeStyle: codeStyle,
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Gleiche gewichtete Methode wie beim Gesamtschnitt — nicht der Mittelwert der Monatswerte, sondern direkt aus den Rohdaten berechnet.',
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-        ],
-      ),
-    );
-  }
-}
-
-class _InfoCard extends StatelessWidget {
-  final IconData icon;
-  final Color iconColor;
-  final String title;
-  final List<Widget> children;
-
-  const _InfoCard({
-    required this.icon,
-    required this.iconColor,
-    required this.title,
-    required this.children,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: iconColor.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(icon, color: iconColor, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
+          children: const [
+            PageIntro(
+              eyebrow: 'Transparent erklärt',
+              title: 'So rechnet DieselDusel',
+              subtitle:
+                  'Welche Werte in deine Auswertungen einfließen und warum gewichtete Mittelwerte genauer sind.',
             ),
-            const SizedBox(height: 12),
-            ...children,
+            SizedBox(height: AppSpacing.xl),
+            _CalculationCard(
+              number: '01',
+              icon: Icons.local_gas_station_rounded,
+              title: 'Realverbrauch',
+              formula: 'Liter ÷ Trip-km × 100',
+              example: '58,4 L ÷ 608,8 km × 100 = 9,59 L/100 km',
+              description:
+                  'Der Wert beschreibt den tatsächlichen Kraftstoffbedarf seit dem letzten vollständigen Tankvorgang. Für eine verlässliche Berechnung müssen Liter und Tripstrecke größer als null sein.',
+            ),
+            SizedBox(height: AppSpacing.sm),
+            _CalculationCard(
+              number: '02',
+              icon: Icons.speed_rounded,
+              title: 'Bordcomputer',
+              description:
+                  'Der am Fahrzeug abgelesene Verbrauch bleibt ein separater Vergleichswert. Abweichungen sind normal, etwa durch Messungenauigkeiten oder Verbraucher, die das Fahrzeug nicht vollständig einbezieht.',
+            ),
+            SizedBox(height: AppSpacing.sm),
+            _CalculationCard(
+              number: '03',
+              icon: Icons.monitor_heart_outlined,
+              title: 'Gewichteter Durchschnitt',
+              formula: 'Summe Liter ÷ Summe Trip-km × 100',
+              description:
+                  'DieselDusel mittelt nicht einfach die einzelnen Verbrauchswerte. Lange Fahrten zählen entsprechend stärker als kurze und ergeben so einen belastbaren Gesamt-, Monats- oder Jahreswert.',
+              callout:
+                  'Auch der durchschnittliche Bordcomputerwert wird nach der jeweiligen Tripstrecke gewichtet.',
+            ),
+            SizedBox(height: AppSpacing.sm),
+            _CalculationCard(
+              number: '04',
+              icon: Icons.euro_rounded,
+              title: 'Durchschnittspreis',
+              formula: 'Summe Kosten ÷ Summe Liter',
+              description:
+                  'Der effektive Literpreis ist nach Tankmenge gewichtet. Eine kleine Nachfüllung beeinflusst den Schnitt dadurch weniger als eine volle Tankfüllung.',
+            ),
+            SizedBox(height: AppSpacing.lg),
+            StatusBanner(
+              title: 'Plausible Daten bleiben entscheidend',
+              message:
+                  'Unvollständige oder ungültige Einträge werden aus Statistiken ausgeschlossen. Nach einem Teil-Tankvorgang kann der Realverbrauch trotzdem weniger aussagekräftig sein.',
+              icon: Icons.verified_outlined,
+            ),
           ],
         ),
       ),
@@ -197,56 +78,140 @@ class _InfoCard extends StatelessWidget {
   }
 }
 
-class _FormulaBox extends StatelessWidget {
-  final String formula;
-  final TextStyle? codeStyle;
+class _CalculationCard extends StatelessWidget {
+  const _CalculationCard({
+    required this.number,
+    required this.icon,
+    required this.title,
+    required this.description,
+    this.formula,
+    this.example,
+    this.callout,
+  });
 
-  const _FormulaBox({required this.formula, this.codeStyle});
+  final String number;
+  final IconData icon;
+  final String title;
+  final String description;
+  final String? formula;
+  final String? example;
+  final String? callout;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context)
-            .colorScheme
-            .surfaceContainerHighest
-            .withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.3)),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return AppSurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(AppRadii.small),
+                ),
+                child: Icon(icon, color: scheme.primary, size: 23),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(child: Text(title, style: theme.textTheme.titleLarge)),
+              Text(
+                number,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            description,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          if (formula != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            _FormulaBox(label: 'FORMEL', value: formula!),
+          ],
+          if (example != null) ...[
+            const SizedBox(height: AppSpacing.xs),
+            _FormulaBox(label: 'BEISPIEL', value: example!, isExample: true),
+          ],
+          if (callout != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.info_outline_rounded, color: scheme.secondary),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text(
+                    callout!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
       ),
-      child: Text(formula, style: codeStyle),
     );
   }
 }
 
-class _ExampleBox extends StatelessWidget {
-  final String example;
-  final TextStyle? codeStyle;
+class _FormulaBox extends StatelessWidget {
+  const _FormulaBox({
+    required this.label,
+    required this.value,
+    this.isExample = false,
+  });
 
-  const _ExampleBox({required this.example, this.codeStyle});
+  final String label;
+  final String value;
+  final bool isExample;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final accent = isExample ? scheme.secondary : scheme.primary;
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
-        color: Colors.green.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: Colors.green.withValues(alpha: 0.3)),
+        color: accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(AppRadii.small),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
       ),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Bsp: ',
-              style: TextStyle(color: Colors.green, fontSize: 12)),
-          Expanded(
-            child: Text(example,
-                style: codeStyle?.copyWith(
-                    color: Colors.green, fontSize: 12)),
+          Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: accent,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          SelectableText(
+            value,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: scheme.onSurface,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ],
       ),

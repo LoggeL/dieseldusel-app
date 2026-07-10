@@ -3,13 +3,21 @@ import 'package:path_provider/path_provider.dart';
 
 class ImageStorageService {
   static ImageStorageService? _instance;
-  factory ImageStorageService() => _instance ??= ImageStorageService._();
-  ImageStorageService._();
+  final Future<Directory> Function() _documentsDirectory;
 
-  Future<Directory> _imagesDir() async {
-    final base = await getApplicationDocumentsDirectory();
+  factory ImageStorageService() =>
+      _instance ??= ImageStorageService._(getApplicationDocumentsDirectory);
+
+  ImageStorageService._(this._documentsDirectory);
+
+  /// Creates an isolated service for tests or data migrations.
+  ImageStorageService.forDirectory(Directory directory)
+    : _documentsDirectory = (() async => directory);
+
+  Future<Directory> _imagesDir({bool create = true}) async {
+    final base = await _documentsDirectory();
     final dir = Directory('${base.path}/fuel_images');
-    if (!await dir.exists()) await dir.create(recursive: true);
+    if (create && !await dir.exists()) await dir.create(recursive: true);
     return dir;
   }
 
@@ -25,21 +33,27 @@ class ImageStorageService {
 
   /// Delete image for a given entry ID.
   Future<void> deleteImage(int entryId) async {
-    final dir = await _imagesDir();
+    final dir = await _imagesDir(create: false);
     final file = File('${dir.path}/${_filename(entryId)}');
     if (await file.exists()) await file.delete();
   }
 
+  /// Removes all images associated with fuel-log entries.
+  Future<void> deleteAllImages() async {
+    final dir = await _imagesDir(create: false);
+    if (await dir.exists()) await dir.delete(recursive: true);
+  }
+
   /// Returns the image file if it exists, else null.
   Future<File?> getImage(int entryId) async {
-    final dir = await _imagesDir();
+    final dir = await _imagesDir(create: false);
     final file = File('${dir.path}/${_filename(entryId)}');
     return await file.exists() ? file : null;
   }
 
   /// Synchronous path computation (for widgets that check file existence themselves).
   Future<String> imagePath(int entryId) async {
-    final dir = await _imagesDir();
+    final dir = await _imagesDir(create: false);
     return '${dir.path}/${_filename(entryId)}';
   }
 }

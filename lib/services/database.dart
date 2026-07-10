@@ -1,18 +1,26 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../models/fuel_log.dart';
+import '../models/fuel_log_statistics.dart';
 
 class DatabaseService {
   static final DatabaseService _instance = DatabaseService._internal();
   factory DatabaseService() => _instance;
   DatabaseService._internal();
 
-  Database? _database;
+  Future<Database>? _databaseFuture;
 
-  Future<Database> get database async {
-    if (_database != null) return _database!;
-    _database = await _initDatabase();
-    return _database!;
+  /// Caches the in-flight open operation as well as the opened database so
+  /// concurrent first callers cannot initialize the same file twice.
+  Future<Database> get database => _databaseFuture ??= _openDatabase();
+
+  Future<Database> _openDatabase() async {
+    try {
+      return await _initDatabase();
+    } catch (_) {
+      _databaseFuture = null;
+      rethrow;
+    }
   }
 
   Future<Database> _initDatabase() async {
@@ -58,11 +66,45 @@ class DatabaseService {
   }
 
   Future<int> insertLog(FuelLog log) async {
+    log.validateOrThrow();
     final db = await database;
-    return await db.insert('fuel_logs', log.toMap());
+    return await db.insert('fuel_logs', log.toInsertMap());
+  }
+
+  /// Atomically inserts a set of validated logs.
+  ///
+  /// If validation or any SQLite write fails, no row from this call remains
+  /// in the database.
+  Future<List<int>> insertLogs(
+    Iterable<FuelLog> logs, {
+    ConflictAlgorithm conflictAlgorithm = ConflictAlgorithm.abort,
+  }) async {
+    final validatedLogs = logs.toList(growable: false);
+    for (final log in validatedLogs) {
+      log.validateOrThrow();
+    }
+
+    final db = await database;
+    return db.transaction((transaction) async {
+      final ids = <int>[];
+      for (final log in validatedLogs) {
+        ids.add(
+          await transaction.insert(
+            'fuel_logs',
+            log.toInsertMap(),
+            conflictAlgorithm: conflictAlgorithm,
+          ),
+        );
+      }
+      return ids;
+    });
   }
 
   Future<int> updateLog(FuelLog log) async {
+    if (log.id == null) {
+      throw ArgumentError.value(log.id, 'log.id', 'darf nicht null sein');
+    }
+    log.validateOrThrow();
     final db = await database;
     return await db.update(
       'fuel_logs',
@@ -85,45 +127,31 @@ class DatabaseService {
 
   Future<FuelLog?> getLastLog() async {
     final db = await database;
-    final maps = await db.query('fuel_logs', orderBy: 'date DESC, id DESC', limit: 1);
+    final maps = await db.query(
+      'fuel_logs',
+      orderBy: 'date DESC, id DESC',
+      limit: 1,
+    );
     if (maps.isEmpty) return null;
     return FuelLog.fromMap(maps.first);
   }
 
   Future<Map<String, double>> getStats() async {
-    final db = await database;
-    final result = await db.rawQuery('''
-      SELECT
-        COALESCE(SUM(costs), 0) as total_costs,
-        COALESCE(SUM(liters), 0) as total_liters,
-        -- BC weighted: sum(bc * trip_km) / sum(trip_km) for rows with BC
-        COALESCE(
-          CASE WHEN SUM(CASE WHEN consumption_bordcomputer IS NOT NULL THEN trip_km END) > 0
-          THEN SUM(CASE WHEN consumption_bordcomputer IS NOT NULL THEN consumption_bordcomputer * trip_km END)
-               / SUM(CASE WHEN consumption_bordcomputer IS NOT NULL THEN trip_km END)
-          ELSE 0 END, 0) as avg_consumption_bc,
-        COALESCE(AVG(euro_per_liter), 0) as avg_price,
-        COALESCE(SUM(trip_km), 0) as total_km,
-        COALESCE(SUM(liters), 0) as sum_liters,
-        COALESCE(SUM(trip_km), 0) as sum_trip_km
-      FROM fuel_logs
-    ''');
-    final row = result.first;
-    final sumLiters = (row['sum_liters'] as num).toDouble();
-    final sumTripKm = (row['sum_trip_km'] as num).toDouble();
-    final avgConsumption = sumTripKm > 0 ? sumLiters / sumTripKm * 100 : 0.0;
-    return {
-      'total_costs': (row['total_costs'] as num).toDouble(),
-      'total_liters': (row['total_liters'] as num).toDouble(),
-      'avg_consumption': avgConsumption,
-      'avg_consumption_bc': (row['avg_consumption_bc'] as num).toDouble(),
-      'avg_price': (row['avg_price'] as num).toDouble(),
-      'total_km': (row['total_km'] as num).toDouble(),
-    };
+    final logs = await getAllLogs();
+    return FuelLogStatistics.fromLogs(logs).toLegacyMap();
   }
 
   Future<void> clearAll() async {
     final db = await database;
     await db.delete('fuel_logs');
+  }
+
+  Future<void> close() async {
+    final pendingDatabase = _databaseFuture;
+    _databaseFuture = null;
+    if (pendingDatabase != null) {
+      final db = await pendingDatabase;
+      await db.close();
+    }
   }
 }

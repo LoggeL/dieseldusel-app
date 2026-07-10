@@ -13,11 +13,6 @@ DateTime? tryParseAppDate(String? raw) {
   final value = raw?.trim();
   if (value == null || value.isEmpty) return null;
 
-  final parsed = DateTime.tryParse(value);
-  if (parsed != null) {
-    return DateTime(parsed.year, parsed.month, parsed.day);
-  }
-
   for (final format in _supportedDateFormats) {
     try {
       final match = format.parseStrict(value);
@@ -31,7 +26,10 @@ DateTime? tryParseAppDate(String? raw) {
 }
 
 String normalizeAppDate(String? raw, {DateTime? fallback}) {
-  final parsed = tryParseAppDate(raw) ?? fallback ?? DateTime.now();
+  final parsed = tryParseAppDate(raw) ?? fallback;
+  if (parsed == null) {
+    throw FormatException('Ungültiges Datum: ${raw ?? ''}');
+  }
   return DateFormat('yyyy-MM-dd').format(parsed);
 }
 

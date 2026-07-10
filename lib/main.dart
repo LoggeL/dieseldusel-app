@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
-import 'screens/home.dart';
+
 import 'screens/history.dart';
-import 'screens/statistics.dart';
+import 'screens/home.dart';
 import 'screens/settings.dart';
+import 'screens/statistics.dart';
+import 'theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,24 +19,9 @@ class DieselDuselApp extends StatelessWidget {
     return MaterialApp(
       title: 'DieselDusel',
       debugShowCheckedModeBanner: false,
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
       themeMode: ThemeMode.dark,
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        colorSchemeSeed: const Color(0xFF1B5E20),
-        scaffoldBackgroundColor: const Color(0xFF0a0f0a),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: const Color(0xFF1a2e1a),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          labelStyle: const TextStyle(color: Color(0xFF8aab8a)),
-        ),
-      ),
-      theme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        colorSchemeSeed: const Color(0xFF1B5E20),
-      ),
       home: const MainShell(),
     );
   }
@@ -49,30 +36,67 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _currentIndex = 0;
+  int _dataRevision = 0;
+
+  void _notifyDataChanged() {
+    if (!mounted) return;
+    setState(() => _dataRevision++);
+  }
 
   List<Widget> get _pages => [
-    HomeScreen(key: ValueKey('home-$_currentIndex')),
-    HistoryScreen(key: ValueKey('history-$_currentIndex')),
-    const StatisticsScreen(),
-    const SettingsScreen(),
+    HomeScreen(
+      revision: _dataRevision,
+      isActive: _currentIndex == 0,
+      onDataChanged: _notifyDataChanged,
+    ),
+    HistoryScreen(revision: _dataRevision, onDataChanged: _notifyDataChanged),
+    StatisticsScreen(revision: _dataRevision),
+    SettingsScreen(
+      isActive: _currentIndex == 3,
+      onDataChanged: _notifyDataChanged,
+    ),
   ];
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: IndexedStack(
-        index: _currentIndex,
-        children: _pages,
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        onDestinationSelected: (i) => setState(() => _currentIndex = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.dashboard), label: 'Dashboard'),
-          NavigationDestination(icon: Icon(Icons.list), label: 'Fahrtenbuch'),
-          NavigationDestination(icon: Icon(Icons.bar_chart), label: 'Statistik'),
-          NavigationDestination(icon: Icon(Icons.settings), label: 'Einstellungen'),
-        ],
+    return PopScope(
+      canPop: _currentIndex == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _currentIndex != 0) {
+          setState(() => _currentIndex = 0);
+        }
+      },
+      child: Scaffold(
+        body: IndexedStack(index: _currentIndex, children: _pages),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _currentIndex,
+          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+          onDestinationSelected: (index) {
+            if (index != _currentIndex) setState(() => _currentIndex = index);
+          },
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.space_dashboard_outlined),
+              selectedIcon: Icon(Icons.space_dashboard_rounded),
+              label: 'Übersicht',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.route_outlined),
+              selectedIcon: Icon(Icons.route_rounded),
+              label: 'Fahrten',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.insights_outlined),
+              selectedIcon: Icon(Icons.insights_rounded),
+              label: 'Statistik',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.tune_outlined),
+              selectedIcon: Icon(Icons.tune_rounded),
+              label: 'Einstellungen',
+            ),
+          ],
+        ),
       ),
     );
   }

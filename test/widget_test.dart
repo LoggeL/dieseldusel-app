@@ -14,7 +14,11 @@ void main() {
     );
 
     final map = log.toMap();
-    final restored = FuelLog.fromMap({...map, 'id': 1, 'created_at': '2026-03-23'});
+    final restored = FuelLog.fromMap({
+      ...map,
+      'id': 1,
+      'created_at': '2026-03-23',
+    });
 
     expect(restored.date, '2026-03-23');
     expect(restored.totalKm, 50000);
@@ -39,7 +43,10 @@ void main() {
     );
 
     expect(log.toCsvRow(), '2026-03-23;50000;450.5;35.2;59.84;1.699;;Test');
-    expect(FuelLog.csvHeader(), 'Datum;Gesamt-km;Trip-km;Liter;Kosten;EUR/Liter;Verbrauch Bordcomputer;Notiz');
+    expect(
+      FuelLog.csvHeader(),
+      'Datum;Gesamt-km;Trip-km;Liter;Kosten;EUR/Liter;Verbrauch Bordcomputer;Notiz',
+    );
   });
 
   test('FuelLog copyWith', () {

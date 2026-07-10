@@ -1,3 +1,26 @@
+import 'package:csv/csv.dart';
+
+import '../utils/app_date.dart';
+
+class FuelLogValidationIssue {
+  final String field;
+  final String message;
+
+  const FuelLogValidationIssue(this.field, this.message);
+
+  @override
+  String toString() => '$field: $message';
+}
+
+class FuelLogValidationException implements Exception {
+  final List<FuelLogValidationIssue> issues;
+
+  const FuelLogValidationException(this.issues);
+
+  @override
+  String toString() => issues.map((issue) => issue.toString()).join('; ');
+}
+
 class FuelLog {
   final int? id;
   final String date;
@@ -23,9 +46,97 @@ class FuelLog {
     this.createdAt,
   });
 
+  /// Creates a log and enforces the persistence/statistics invariants.
+  factory FuelLog.validated({
+    int? id,
+    required String date,
+    required int totalKm,
+    required double tripKm,
+    required double liters,
+    required double costs,
+    required double euroPerLiter,
+    double? consumptionBordcomputer,
+    String note = '',
+    String? createdAt,
+  }) {
+    final log = FuelLog(
+      id: id,
+      date: date,
+      totalKm: totalKm,
+      tripKm: tripKm,
+      liters: liters,
+      costs: costs,
+      euroPerLiter: euroPerLiter,
+      consumptionBordcomputer: consumptionBordcomputer,
+      note: note,
+      createdAt: createdAt,
+    );
+    log.validateOrThrow();
+    return log;
+  }
+
   /// Live berechneter Verbrauch: Liter / Trip-km * 100
   double? get consumptionCalculated =>
       (liters > 0 && tripKm > 0) ? liters / tripKm * 100 : null;
+
+  List<FuelLogValidationIssue> get validationIssues {
+    final issues = <FuelLogValidationIssue>[];
+    final parsedDate = tryParseAppDate(date);
+    if (parsedDate == null || normalizeAppDate(date) != date.trim()) {
+      issues.add(
+        const FuelLogValidationIssue(
+          'date',
+          'muss ein gültiges Datum im Format YYYY-MM-DD sein',
+        ),
+      );
+    }
+    if (totalKm < 0) {
+      issues.add(
+        const FuelLogValidationIssue('totalKm', 'darf nicht negativ sein'),
+      );
+    }
+    if (!tripKm.isFinite || tripKm <= 0) {
+      issues.add(
+        const FuelLogValidationIssue('tripKm', 'muss größer als 0 sein'),
+      );
+    }
+    if (!liters.isFinite || liters <= 0) {
+      issues.add(
+        const FuelLogValidationIssue('liters', 'muss größer als 0 sein'),
+      );
+    }
+    if (!costs.isFinite || costs <= 0) {
+      issues.add(
+        const FuelLogValidationIssue('costs', 'muss größer als 0 sein'),
+      );
+    }
+    if (!euroPerLiter.isFinite || euroPerLiter <= 0) {
+      issues.add(
+        const FuelLogValidationIssue('euroPerLiter', 'muss größer als 0 sein'),
+      );
+    }
+    final bordcomputer = consumptionBordcomputer;
+    if (bordcomputer != null && (!bordcomputer.isFinite || bordcomputer <= 0)) {
+      issues.add(
+        const FuelLogValidationIssue(
+          'consumptionBordcomputer',
+          'muss größer als 0 sein',
+        ),
+      );
+    }
+    return List.unmodifiable(issues);
+  }
+
+  bool get isValid => validationIssues.isEmpty;
+
+  /// The same invariant is used by aggregate statistics so legacy partial
+  /// rows cannot skew numerators without contributing a valid distance.
+  bool get isValidForStatistics => isValid;
+
+  void validateOrThrow() {
+    final issues = validationIssues;
+    if (issues.isNotEmpty) throw FuelLogValidationException(issues);
+  }
 
   Map<String, dynamic> toMap() {
     return {
@@ -39,6 +150,17 @@ class FuelLog {
       'consumption_bordcomputer': consumptionBordcomputer,
       'note': note,
     };
+  }
+
+  /// Complete serialization used by backups. Database writes intentionally
+  /// use [toMap] so SQLite retains its original `created_at` value.
+  Map<String, dynamic> toBackupMap() {
+    return {...toMap(), if (createdAt != null) 'created_at': createdAt};
+  }
+
+  /// Insert serialization preserves timestamps restored from a JSON backup.
+  Map<String, dynamic> toInsertMap() {
+    return {...toMap(), if (createdAt != null) 'created_at': createdAt};
   }
 
   factory FuelLog.fromMap(Map<String, dynamic> map) {
@@ -69,6 +191,7 @@ class FuelLog {
     double? consumptionBordcomputer,
     bool clearConsumptionBordcomputer = false,
     String? note,
+    String? createdAt,
   }) {
     return FuelLog(
       id: id ?? this.id,
@@ -82,15 +205,26 @@ class FuelLog {
           ? null
           : consumptionBordcomputer ?? this.consumptionBordcomputer,
       note: note ?? this.note,
-      createdAt: createdAt,
+      createdAt: createdAt ?? this.createdAt,
     );
   }
 
   String toCsvRow() {
-    // Sanitize note: the importer splits on ; literally, so strip delimiters
-    // and line breaks that would otherwise corrupt re-imports.
-    final safeNote = note.replaceAll(RegExp(r'[;\r\n]+'), ' ').trim();
-    return '$date;$totalKm;$tripKm;$liters;$costs;$euroPerLiter;${consumptionBordcomputer ?? ''};$safeNote';
+    return const ListToCsvConverter(
+      fieldDelimiter: ';',
+      convertNullTo: '',
+    ).convert([
+      [
+        date,
+        totalKm,
+        tripKm,
+        liters,
+        costs,
+        euroPerLiter,
+        consumptionBordcomputer,
+        note,
+      ],
+    ]);
   }
 
   static String csvHeader() {

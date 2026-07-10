@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dieseldusel/models/fuel_log.dart';
-import 'package:dieseldusel/services/database.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// E2E-style tests for DieselDusel core functionality.
@@ -59,27 +58,43 @@ void main() {
     });
 
     test('CSV header matches expected format', () {
-      expect(FuelLog.csvHeader(),
-          'Datum;Gesamt-km;Trip-km;Liter;Kosten;EUR/Liter;Verbrauch Bordcomputer;Notiz');
+      expect(
+        FuelLog.csvHeader(),
+        'Datum;Gesamt-km;Trip-km;Liter;Kosten;EUR/Liter;Verbrauch Bordcomputer;Notiz',
+      );
     });
 
     test('toCsvRow formats correctly (no bordcomputer)', () {
       final log = FuelLog(
-        date: '2026-03-08', totalKm: 155923, tripKm: 768.6,
-        liters: 59.31, costs: 119.75, euroPerLiter: 2.019,
+        date: '2026-03-08',
+        totalKm: 155923,
+        tripKm: 768.6,
+        liters: 59.31,
+        costs: 119.75,
+        euroPerLiter: 2.019,
         note: 'Test',
       );
-      expect(log.toCsvRow(), '2026-03-08;155923;768.6;59.31;119.75;2.019;;Test');
+      expect(
+        log.toCsvRow(),
+        '2026-03-08;155923;768.6;59.31;119.75;2.019;;Test',
+      );
     });
 
     test('toCsvRow formats correctly (with bordcomputer)', () {
       final log = FuelLog(
-        date: '2026-03-08', totalKm: 155923, tripKm: 768.6,
-        liters: 59.31, costs: 119.75, euroPerLiter: 2.019,
+        date: '2026-03-08',
+        totalKm: 155923,
+        tripKm: 768.6,
+        liters: 59.31,
+        costs: 119.75,
+        euroPerLiter: 2.019,
         consumptionBordcomputer: 7.8,
         note: 'Test',
       );
-      expect(log.toCsvRow(), '2026-03-08;155923;768.6;59.31;119.75;2.019;7.8;Test');
+      expect(
+        log.toCsvRow(),
+        '2026-03-08;155923;768.6;59.31;119.75;2.019;7.8;Test',
+      );
     });
   });
 
@@ -110,7 +125,8 @@ void main() {
     });
 
     test('handles tab-separated values', () {
-      const line = '2026-03-08\t155923\t768.6\t59.31\t119.75\t2.019\t7.8\tShell';
+      const line =
+          '2026-03-08\t155923\t768.6\t59.31\t119.75\t2.019\t7.8\tShell';
       final parts = line.split('\t');
       expect(parts.length, 8);
       expect(parts[0], '2026-03-08');
@@ -128,35 +144,42 @@ void main() {
         '2026-03-08;155923;768.6;59.31;119.75;2.019;7.8;Shell',
       ];
       // Header detection: contains "Datum" or "date" or "km"
-      final hasHeader = lines[0].toLowerCase().contains('datum') ||
-                         lines[0].toLowerCase().contains('date') ||
-                         lines[0].toLowerCase().contains('km');
+      final hasHeader =
+          lines[0].toLowerCase().contains('datum') ||
+          lines[0].toLowerCase().contains('date') ||
+          lines[0].toLowerCase().contains('km');
       expect(hasHeader, true);
     });
   });
 
   group('AI Scanner Expected Values', () {
     // Based on real scans of test fixtures
-    test('dashboard expected: consumption 7.3, totalKm 155923, tripKm 768.6', () {
-      const expectedTotalKm = 155923;
-      const expectedTripKm = 768.6;
+    test(
+      'dashboard expected: consumption 7.3, totalKm 155923, tripKm 768.6',
+      () {
+        const expectedTotalKm = 155923;
+        const expectedTripKm = 768.6;
 
-      expect(expectedTotalKm, greaterThan(100000));
-      expect(expectedTripKm, greaterThan(0));
-    });
+        expect(expectedTotalKm, greaterThan(100000));
+        expect(expectedTripKm, greaterThan(0));
+      },
+    );
 
-    test('receipt expected: price 2.019, cost 119.75, liters 59.31, date 2026-03-08', () {
-      const expectedPrice = 2.019;
-      const expectedCost = 119.75;
-      const expectedLiters = 59.31;
-      const expectedDate = '2026-03-08';
+    test(
+      'receipt expected: price 2.019, cost 119.75, liters 59.31, date 2026-03-08',
+      () {
+        const expectedPrice = 2.019;
+        const expectedCost = 119.75;
+        const expectedLiters = 59.31;
+        const expectedDate = '2026-03-08';
 
-      expect(expectedPrice, greaterThan(1.0));
-      expect(expectedPrice, lessThan(3.0));
-      expect(expectedCost, greaterThan(0));
-      expect(expectedLiters, greaterThan(0));
-      expect(expectedDate, matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')));
-    });
+        expect(expectedPrice, greaterThan(1.0));
+        expect(expectedPrice, lessThan(3.0));
+        expect(expectedCost, greaterThan(0));
+        expect(expectedLiters, greaterThan(0));
+        expect(expectedDate, matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')));
+      },
+    );
 
     test('calculated liters from cost/price matches receipt', () {
       const cost = 119.75;
@@ -170,10 +193,7 @@ void main() {
   group('Full Flow Simulation', () {
     test('scan dashboard → scan receipt → create log → verify', () {
       // Step 1: Dashboard scan results
-      final dashboardResult = {
-        'total_km': 155923,
-        'trip_km': 768.6,
-      };
+      final dashboardResult = {'total_km': 155923, 'trip_km': 768.6};
 
       // Step 2: Receipt scan results
       final receiptResult = {
@@ -219,8 +239,12 @@ void main() {
       final liters = totalCost / pricePerLiter;
 
       final log = FuelLog(
-        date: '2026-03-08', totalKm: 155923, tripKm: 768.6,
-        liters: liters, costs: totalCost, euroPerLiter: pricePerLiter,
+        date: '2026-03-08',
+        totalKm: 155923,
+        tripKm: 768.6,
+        liters: liters,
+        costs: totalCost,
+        euroPerLiter: pricePerLiter,
       );
 
       expect(log.liters, closeTo(59.31, 0.1));
@@ -231,8 +255,12 @@ void main() {
     bool isNewer(String remote, String local) {
       final r = remote.split('.').map((e) => int.tryParse(e) ?? 0).toList();
       final l = local.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-      while (r.length < 3) r.add(0);
-      while (l.length < 3) l.add(0);
+      while (r.length < 3) {
+        r.add(0);
+      }
+      while (l.length < 3) {
+        l.add(0);
+      }
       for (int i = 0; i < 3; i++) {
         if (r[i] > l[i]) return true;
         if (r[i] < l[i]) return false;
