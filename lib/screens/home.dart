@@ -18,6 +18,7 @@ import '../widgets/log_tile.dart';
 import '../widgets/motion.dart';
 import '../widgets/remote_status.dart';
 import '../widgets/stat_card.dart';
+import '../widgets/update_sheet.dart';
 import 'entry_detail.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -29,6 +30,7 @@ class HomeScreen extends StatefulWidget {
     this.isActive = true,
     this.repository,
     this.remote,
+    this.updater,
     this.onOpenSettings,
     this.onOpenImport,
     this.onOpenRemote,
@@ -43,6 +45,7 @@ class HomeScreen extends StatefulWidget {
   final bool isActive;
   final FuelLogRepository? repository;
   final RemoteBackupService? remote;
+  final AppUpdater? updater;
   final FutureOr<void> Function()? onOpenSettings;
   final VoidCallback? onOpenImport;
   final VoidCallback? onOpenRemote;
@@ -57,11 +60,13 @@ class _HomeScreenState extends State<HomeScreen> {
   final _liquid = LiquidController();
   DrivingMetric _metric = DrivingMetric.consumption;
   FuelLog? _scrubbed;
+  late final _updater =
+      widget.updater ?? (AppUpdater.enabled ? AppUpdater.instance : null);
 
   @override
   void initState() {
     super.initState();
-    if (AppUpdater.enabled) _checkUpdate();
+    unawaited(_updater?.check(quiet: true));
   }
 
   @override
@@ -76,21 +81,6 @@ class _HomeScreenState extends State<HomeScreen> {
     _liquid.dispose();
     _scroll.dispose();
     super.dispose();
-  }
-
-  Future<void> _checkUpdate() async {
-    final result = await AppUpdater.checkForUpdate();
-    bool visible() =>
-        mounted && widget.isActive && ModalRoute.of(context)?.isCurrent == true;
-    if (!mounted || !visible()) return;
-    if (result.status == UpdateCheckStatus.updateAvailable &&
-        result.update != null) {
-      await AppUpdater.showUpdateDialog(
-        context,
-        result.update!,
-        canShow: visible,
-      );
-    }
   }
 
   void _choose(DrivingMetric metric) {
@@ -142,7 +132,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       constraints: const BoxConstraints(maxWidth: 720),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: _content(context),
+                        children: [
+                          if (_updater case final updater?)
+                            UpdateCard(updater: updater),
+                          ..._content(context),
+                        ],
                       ),
                     ),
                   ),
@@ -219,6 +213,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (book.hasError) return const [LogbookError()];
     if (book.logs.isEmpty) {
       return [
+        const SizedBox(height: AppSpacing.md),
         Reveal(
           child: _FirstStart(
             onImport: widget.onOpenImport,

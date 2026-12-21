@@ -14,6 +14,7 @@ import '../widgets/app_ui.dart';
 import '../widgets/motion.dart';
 import '../widgets/pill_switch.dart';
 import '../widgets/remote_status.dart';
+import '../widgets/update_sheet.dart';
 import 'scan_settings.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -25,11 +26,11 @@ class SettingsScreen extends StatefulWidget {
     required this.onOpenData,
     required this.onOpenRemote,
     this.remote,
-    this.isActive = true,
+    this.updater,
   });
 
-  final bool isActive;
   final RemoteBackupService? remote;
+  final AppUpdater? updater;
   final VoidCallback onOpenData;
   final VoidCallback onOpenRemote;
   final Logbook book;
@@ -228,7 +229,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: AppSpacing.sm),
         _Group(
           children: [
-            _Version(isActive: widget.isActive),
+            _Version(updater: widget.updater),
             ListTile(
               leading: const Icon(Icons.description_outlined),
               title: const Text('Lizenzen'),
@@ -347,16 +348,16 @@ class _RemoteCard extends StatelessWidget {
 }
 
 class _Version extends StatefulWidget {
-  const _Version({required this.isActive});
-  final bool isActive;
+  const _Version({this.updater});
+  final AppUpdater? updater;
   @override
   State<_Version> createState() => _VersionState();
 }
 
 class _VersionState extends State<_Version> {
   String _version = '';
-  String? _status;
-  bool _checking = false;
+  late final _updater =
+      widget.updater ?? (AppUpdater.enabled ? AppUpdater.instance : null);
 
   @override
   void initState() {
@@ -375,54 +376,65 @@ class _VersionState extends State<_Version> {
     }
   }
 
-  Future<void> _check() async {
-    setState(() => _checking = true);
-    final result = await AppUpdater.checkForUpdate();
-    if (!mounted) return;
-    setState(() {
-      _checking = false;
-      _status = switch (result.status) {
-        UpdateCheckStatus.upToDate => 'App ist aktuell',
-        UpdateCheckStatus.networkError =>
-          'Update-Prüfung derzeit nicht möglich',
-        UpdateCheckStatus.noRelease => 'Kein Update gefunden',
-        UpdateCheckStatus.updateAvailable =>
-          'Version ${result.latestVersion} verfügbar',
-      };
-    });
-    bool active() =>
-        mounted && widget.isActive && ModalRoute.of(context)?.isCurrent == true;
-    if (result.update != null &&
-        result.status == UpdateCheckStatus.updateAvailable &&
-        active()) {
-      await AppUpdater.showUpdateDialog(
-        context,
-        result.update!,
-        canShow: active,
-      );
+  Future<void> _open(AppUpdater updater) async {
+    if (updater.release == null) {
+      await updater.check();
+      if (updater.release == null) return;
+    }
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      await showUpdateSheet(context, updater);
     }
   }
 
+  String _describe(AppUpdater updater) => switch (updater.phase) {
+    UpdatePhase.checking => 'Sucht nach Updates',
+    UpdatePhase.current => 'App ist aktuell',
+    UpdatePhase.downloading =>
+      'Update wird geladen, ${(updater.progress * 100).floor()} %',
+    UpdatePhase.installing => 'Update wird installiert',
+    UpdatePhase.available => 'Version ${updater.release!.version} ist da',
+    UpdatePhase.idle => updater.error ?? 'Nach Updates suchen',
+  };
+
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ListTile(
-          title: Text('DieselDusel $_version'),
-          subtitle: Text(
-            AppUpdater.enabled
-                ? (_status ?? 'Nach Updates suchen')
-                : kIsWeb
-                ? 'Web-Version, nach dem Neuladen aktuell'
-                : 'Separate Vorschau mit eigenem Fahrtenbuch',
-          ),
-          leading: const Icon(Icons.local_gas_station_outlined),
-          trailing: AppUpdater.enabled ? const Icon(Icons.sync_rounded) : null,
-          onTap: AppUpdater.enabled && !_checking ? _check : null,
+    final title = Text('DieselDusel $_version');
+    const icon = Icon(Icons.local_gas_station_outlined);
+    final updater = _updater;
+    if (updater == null) {
+      return ListTile(
+        leading: icon,
+        title: title,
+        subtitle: const Text(
+          kIsWeb
+              ? 'Web-Version, nach dem Neuladen aktuell'
+              : 'Separate Vorschau mit eigenem Fahrtenbuch',
         ),
-        if (_checking) const LinearProgressIndicator(),
-      ],
+      );
+    }
+    return ListenableBuilder(
+      listenable: updater,
+      builder: (context, _) {
+        final checking = updater.phase == UpdatePhase.checking;
+        return Column(
+          children: [
+            ListTile(
+              leading: icon,
+              title: title,
+              subtitle: Text(_describe(updater)),
+              trailing: updater.release == null
+                  ? const Icon(Icons.sync_rounded)
+                  : Badge(
+                      smallSize: 10,
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      child: const Icon(Icons.system_update_rounded),
+                    ),
+              onTap: checking ? null : () => _open(updater),
+            ),
+            if (checking) const LinearProgressIndicator(),
+          ],
+        );
+      },
     );
   }
 }

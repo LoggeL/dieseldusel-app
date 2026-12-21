@@ -206,7 +206,6 @@ class _MainShellState extends State<MainShell> {
                       repository: _repository,
                     ),
                     SettingsScreen(
-                      isActive: _index == 3,
                       repository: _repository,
                       remote: widget.remote,
                       book: _book,

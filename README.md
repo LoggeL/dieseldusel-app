@@ -8,6 +8,10 @@ Bei einem Update bleiben App-ID `de.logge.dieseldusel`, Datenbankdatei `dieseldu
 
 Für ein Update muss die APK mit dem bisherigen Schlüssel signiert sein. Die alte App nicht deinstallieren, das würde die Daten entfernen.
 
+Ab Version 3 meldet das Cockpit neue Versionen mit einer Karte. Der Download läuft weiter, während die App benutzt wird, und wird nach einem Abbruch fortgesetzt. Installiert wird nur eine Datei, deren SHA-256-Prüfsumme mit der Angabe von GitHub übereinstimmt. Beim ersten Mal fragt Android nach der Erlaubnis. Danach kommen Updates ab Android 12 ohne diese Rückfrage aus, Google Play Protect kann sich aber weiterhin melden.
+
+Ein Release entsteht aus einem Tag: Version in `pubspec.yaml` erhöhen, Abschnitt in `CHANGELOG.md` ergänzen, Tag `v<Version>` pushen. Der Build bricht ab, wenn Tag, Version und Neuerungen nicht zusammenpassen.
+
 Auf einem neuen Handy lässt sich ein Fahrtenbuch im leeren Cockpit über **Aus Datei übernehmen** (ZIP, CSV, Excel, JSON) oder **Vom Server wiederherstellen** zurückholen.
 
 Die **DieselDusel Vorschau** hat die eigene App-ID `de.logge.dieseldusel.preview` und ein eigenes, leeres Fahrtenbuch. Sie sucht nicht nach Updates.

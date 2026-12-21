@@ -4,187 +4,395 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-const String _repoOwner = 'LoggeL';
-const String _repoName = 'dieseldusel-app';
-const int _maxApkBytes = 250 * 1024 * 1024;
-const int _maxChecksumBytes = 64 * 1024;
+const _repository = '/LoggeL/dieseldusel-app';
+const _maxApkBytes = 250 * 1024 * 1024;
 
-enum UpdateCheckStatus { upToDate, updateAvailable, networkError, noRelease }
-
-class UpdateCheckResult {
-  const UpdateCheckResult({
-    required this.status,
-    this.update,
-    this.latestVersion,
-    this.errorMessage,
+/// A published version with an APK that can be verified.
+class AppRelease {
+  const AppRelease({
+    required this.version,
+    required this.apk,
+    required this.size,
+    required this.digest,
+    required this.notes,
   });
 
-  final UpdateCheckStatus status;
-  final Map<String, dynamic>? update;
-  final String? latestVersion;
-  final String? errorMessage;
+  /// Reads GitHub's answer. Null when there is nothing safe to install.
+  static AppRelease? parse(Object? json) {
+    if (json is! Map) return null;
+    final tag = json['tag_name'];
+    final assets = json['assets'];
+    if (tag is! String || assets is! List) return null;
+    if (_SemanticVersion.parse(tag) == null) return null;
+    for (final asset in assets.whereType<Map>()) {
+      final name = asset['name'];
+      if (name is! String || !name.toLowerCase().endsWith('.apk')) continue;
+      final uri = Uri.tryParse('${asset['browser_download_url']}');
+      final size = asset['size'];
+      final digest = RegExp(
+        r'^sha256:([0-9a-f]{64})$',
+      ).firstMatch('${asset['digest']}'.toLowerCase());
+      if (uri == null ||
+          uri.scheme != 'https' ||
+          uri.host != 'github.com' ||
+          !uri.path.startsWith('$_repository/releases/download/') ||
+          size is! int ||
+          size <= 0 ||
+          size > _maxApkBytes ||
+          digest == null) {
+        return null;
+      }
+      return AppRelease(
+        version: tag.trim().replaceFirst(RegExp('^[vV]'), ''),
+        apk: uri,
+        size: size,
+        digest: digest.group(1)!,
+        notes: json['body'] is String ? (json['body'] as String).trim() : '',
+      );
+    }
+    return null;
+  }
+
+  final String version;
+  final Uri apk;
+  final int size;
+
+  /// SHA-256 as published by GitHub for the uploaded file.
+  final String digest;
+  final String notes;
+
+  String get sizeLabel => '${(size / 1000 / 1000).toStringAsFixed(0)} MB';
 }
 
-class AppUpdater {
+enum UpdatePhase {
+  idle,
+  checking,
+  current,
+  available,
+  downloading,
+
+  /// Handed to Android. It may still be waiting for the user's consent.
+  installing,
+}
+
+/// Finds, loads and installs new versions. The download belongs to this
+/// object, not to a dialog: it goes on while the user keeps using the app and
+/// picks up where it stopped after a lost connection.
+class AppUpdater extends ChangeNotifier {
+  AppUpdater({
+    http.Client Function()? client,
+    Future<String> Function()? installedVersion,
+    Future<Directory> Function()? cache,
+    Future<void> Function(String path)? install,
+  }) : _client = client ?? http.Client.new,
+       _installedVersion =
+           installedVersion ??
+           (() async => (await PackageInfo.fromPlatform()).version),
+       _cache = cache ?? getTemporaryDirectory,
+       _install =
+           install ??
+           ((path) => _channel.invokeMethod<void>('install', {'path': path}));
+
   // The separately installed preview must never offer production APKs.
   static const enabled = !kProfileMode && !kIsWeb;
+  static AppUpdater instance = AppUpdater();
 
-  static Future<UpdateCheckResult> checkForUpdate() async {
+  static const _channel = MethodChannel('dieseldusel/updates');
+  static const _laterKey = 'dismissed_update';
+
+  final http.Client Function() _client;
+  final Future<String> Function() _installedVersion;
+  final Future<Directory> Function() _cache;
+  final Future<void> Function(String path) _install;
+
+  UpdatePhase _phase = UpdatePhase.idle;
+  UpdatePhase get phase => _phase;
+
+  AppRelease? _release;
+  AppRelease? get release => _release;
+
+  /// Share of the APK that is already on this phone, 0 to 1.
+  double get progress => _progress;
+  double _progress = 0;
+
+  /// What went wrong last, ready to show. Null after the next attempt.
+  String? get error => _error;
+  String? _error;
+
+  /// "Später" only quiets the cockpit. Settings keep offering the version.
+  bool get postponed => _postponed;
+  bool _postponed = false;
+
+  http.Client? _transfer;
+
+  void _set(UpdatePhase phase, {String? error}) {
+    _phase = phase;
+    _error = error;
+    notifyListeners();
+  }
+
+  /// [quiet] is for the check at app start, which must not report errors.
+  Future<void> check({bool quiet = false}) async {
+    if (_phase != UpdatePhase.idle &&
+        _phase != UpdatePhase.current &&
+        _phase != UpdatePhase.available) {
+      return;
+    }
+    _set(UpdatePhase.checking);
+    final client = _client();
     try {
-      final packageInfo = await PackageInfo.fromPlatform();
-      final response = await http
+      final response = await client
           .get(
-            Uri.https(
-              'api.github.com',
-              '/repos/$_repoOwner/$_repoName/releases/latest',
-            ),
+            Uri.https('api.github.com', '/repos$_repository/releases/latest'),
             headers: const {'Accept': 'application/vnd.github+json'},
           )
           .timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == HttpStatus.notFound) {
-        return const UpdateCheckResult(
-          status: UpdateCheckStatus.noRelease,
-          errorMessage: 'Kein Release auf GitHub gefunden',
-        );
-      }
       if (response.statusCode != HttpStatus.ok) {
-        return UpdateCheckResult(
-          status: UpdateCheckStatus.networkError,
-          errorMessage: 'GitHub API Fehler (${response.statusCode})',
+        throw _UpdateException(
+          response.statusCode == HttpStatus.forbidden ||
+                  response.statusCode == HttpStatus.tooManyRequests
+              ? 'GitHub nimmt gerade keine weiteren Anfragen an. Versuche es später noch einmal.'
+              : 'GitHub antwortet gerade nicht richtig. Versuche es später noch einmal.',
         );
       }
-
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('Ungültige GitHub-Antwort');
-      }
-
-      final rawTag = decoded['tag_name']?.toString().trim() ?? '';
-      final tagName = rawTag.startsWith(RegExp('[vV]'))
-          ? rawTag.substring(1)
-          : rawTag;
-      if (_SemanticVersion.parse(tagName) == null) {
-        return UpdateCheckResult(
-          status: UpdateCheckStatus.noRelease,
-          errorMessage: 'Das Release hat keine gültige Versionsnummer',
+      final found = AppRelease.parse(
+        jsonDecode(utf8.decode(response.bodyBytes)),
+      );
+      if (found == null) {
+        throw const _UpdateException(
+          'Die neueste Version lässt sich nicht prüfen und wird deshalb nicht angeboten.',
         );
       }
-
-      final assets = decoded['assets'];
-      if (assets is! List) {
-        return UpdateCheckResult(
-          status: UpdateCheckStatus.noRelease,
-          latestVersion: tagName,
-          errorMessage: 'Das Release enthält keine Dateien',
-        );
+      final newer = isNewerVersion(found.version, await _installedVersion());
+      _release = newer ? found : null;
+      _progress = 0;
+      if (newer) {
+        final prefs = await SharedPreferences.getInstance();
+        _postponed = prefs.getString(_laterKey) == found.version;
       }
-
-      Map<String, dynamic>? apkAsset;
-      for (final rawAsset in assets) {
-        if (rawAsset is! Map) continue;
-        final asset = Map<String, dynamic>.from(rawAsset);
-        final name = asset['name']?.toString() ?? '';
-        if (name.toLowerCase().endsWith('.apk')) {
-          apkAsset = asset;
-          break;
+      await _tidy();
+      if (newer) {
+        final file = await _file(found);
+        if (await file.exists()) {
+          _progress = (await file.length() / found.size).clamp(0, 1).toDouble();
         }
       }
-
-      if (apkAsset == null) {
-        return UpdateCheckResult(
-          status: UpdateCheckStatus.noRelease,
-          latestVersion: tagName,
-          errorMessage: 'Keine APK im neuesten Release gefunden',
-        );
-      }
-
-      final apkName = apkAsset['name']?.toString() ?? '';
-      final apkUri = Uri.tryParse(
-        apkAsset['browser_download_url']?.toString() ?? '',
-      );
-      final apkSize = (apkAsset['size'] as num?)?.toInt();
-      if (!_isRepositoryReleaseUri(apkUri) ||
-          apkSize == null ||
-          apkSize <= 0 ||
-          apkSize > _maxApkBytes) {
-        return UpdateCheckResult(
-          status: UpdateCheckStatus.noRelease,
-          latestVersion: tagName,
-          errorMessage: 'Die Release-APK ist nicht vertrauenswürdig',
-        );
-      }
-
-      Uri? checksumUri;
-      final exactChecksumNames = {
-        '$apkName.sha256'.toLowerCase(),
-        '$apkName.sha256sum'.toLowerCase(),
-      };
-      for (final rawAsset in assets) {
-        if (rawAsset is! Map) continue;
-        final asset = Map<String, dynamic>.from(rawAsset);
-        final name = asset['name']?.toString().toLowerCase() ?? '';
-        final isChecksum =
-            exactChecksumNames.contains(name) ||
-            name == 'sha256sums' ||
-            name == 'sha256sums.txt' ||
-            name == 'checksums.txt';
-        if (!isChecksum) continue;
-        final candidate = Uri.tryParse(
-          asset['browser_download_url']?.toString() ?? '',
-        );
-        if (_isRepositoryReleaseUri(candidate)) {
-          checksumUri = candidate;
-          break;
-        }
-      }
-
-      if (isNewerVersion(tagName, packageInfo.version)) {
-        return UpdateCheckResult(
-          status: UpdateCheckStatus.updateAvailable,
-          latestVersion: tagName,
-          update: {
-            'version': tagName,
-            'url': apkUri.toString(),
-            'apk_name': apkName,
-            'size': apkSize,
-            if (checksumUri != null) 'sha256_url': checksumUri.toString(),
-            'body': decoded['body']?.toString() ?? '',
-            'name': decoded['name']?.toString() ?? 'Update verfügbar',
-          },
-        );
-      }
-
-      return UpdateCheckResult(
-        status: UpdateCheckStatus.upToDate,
-        latestVersion: tagName,
-      );
-    } on SocketException {
-      return const UpdateCheckResult(
-        status: UpdateCheckStatus.networkError,
-        errorMessage: 'Keine Internetverbindung',
-      );
-    } on TimeoutException {
-      return const UpdateCheckResult(
-        status: UpdateCheckStatus.networkError,
-        errorMessage: 'Die Update-Prüfung hat zu lange gedauert',
-      );
+      _set(newer ? UpdatePhase.available : UpdatePhase.current);
     } catch (error) {
-      return UpdateCheckResult(
-        status: UpdateCheckStatus.networkError,
-        errorMessage: 'Update-Prüfung fehlgeschlagen: $error',
+      _set(
+        _release == null ? UpdatePhase.idle : UpdatePhase.available,
+        error: quiet ? null : _describe(error, 'Die Suche nach Updates'),
       );
+    } finally {
+      client.close();
     }
   }
+
+  Future<void> postpone() async {
+    final release = _release;
+    if (release == null) return;
+    _postponed = true;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_laterKey, release.version);
+  }
+
+  /// Stops the transfer. What has arrived is kept for the next attempt.
+  void cancel() {
+    if (_phase != UpdatePhase.downloading) return;
+    final transfer = _transfer;
+    _transfer = null;
+    _set(UpdatePhase.available);
+    transfer?.close();
+  }
+
+  /// Loads whatever is still missing, verifies it and hands it to Android.
+  Future<void> update() async {
+    final release = _release;
+    if (release == null ||
+        (_phase != UpdatePhase.available && _phase != UpdatePhase.installing)) {
+      return;
+    }
+    final client = _client();
+    _transfer = client;
+    _postponed = false;
+    _set(UpdatePhase.downloading);
+    try {
+      final file = await _file(release);
+      await _download(client, release, file);
+      if (_transfer != client) return;
+      final digest = await sha256.bind(file.openRead()).first;
+      if (_transfer != client) return;
+      if (digest.toString() != release.digest) {
+        await file.delete();
+        _progress = 0;
+        throw const _UpdateException(
+          'Die geladene Datei ist beschädigt und wurde verworfen. Lade das Update noch einmal.',
+        );
+      }
+      _set(UpdatePhase.installing);
+      await _install(file.path);
+      // On success Android ends this process, so this is rarely reached.
+      if (_transfer == client) _set(UpdatePhase.available);
+    } catch (error) {
+      // After a cancel, or a second attempt, this one has nothing to say.
+      if (_transfer != client) return;
+      _set(
+        UpdatePhase.available,
+        error: error is PlatformException && error.code == 'CANCELLED'
+            ? null
+            : _describe(error, 'Der Download'),
+      );
+    } finally {
+      if (_transfer == client) _transfer = null;
+      client.close();
+    }
+  }
+
+  Future<void> _download(
+    http.Client client,
+    AppRelease release,
+    File file,
+  ) async {
+    var received = await file.exists() ? await file.length() : 0;
+    if (received > release.size) {
+      await file.delete();
+      received = 0;
+    }
+    if (received == release.size) return _report(received, release);
+    final response = await _get(client, release.apk, received);
+    final resumed = response.statusCode == HttpStatus.partialContent;
+    if (!resumed && response.statusCode != HttpStatus.ok) {
+      throw const _UpdateException(
+        'GitHub liefert das Update gerade nicht aus. Versuche es später noch einmal.',
+      );
+    }
+    if (!resumed) received = 0;
+    final output = await file.open(
+      mode: resumed ? FileMode.writeOnlyAppend : FileMode.writeOnly,
+    );
+    try {
+      await for (final chunk in response.stream.timeout(
+        const Duration(seconds: 30),
+      )) {
+        if (_transfer != client) return;
+        received += chunk.length;
+        if (received > release.size) break;
+        await output.writeFrom(chunk);
+        _report(received, release);
+      }
+    } finally {
+      await output.close();
+    }
+    if (_transfer != client) return;
+    if (received > release.size) {
+      await file.delete();
+      _progress = 0;
+      throw const _UpdateException(
+        'Die geladene Datei passt nicht zum Update und wurde verworfen.',
+      );
+    }
+    if (received < release.size) {
+      throw const SocketException('Verbindung vorzeitig beendet');
+    }
+  }
+
+  void _report(int received, AppRelease release) {
+    final before = (_progress * 100).floor();
+    _progress = received / release.size;
+    if ((_progress * 100).floor() != before) notifyListeners();
+  }
+
+  /// Follows redirects by hand so that the download never leaves GitHub.
+  Future<http.StreamedResponse> _get(
+    http.Client client,
+    Uri start,
+    int offset,
+  ) async {
+    var uri = start;
+    for (var hop = 0; hop <= 5; hop++) {
+      if (uri.scheme != 'https' ||
+          uri.userInfo.isNotEmpty ||
+          (uri.host != 'github.com' &&
+              !uri.host.endsWith('.githubusercontent.com'))) {
+        throw const _UpdateException(
+          'Der Download führt nicht zu GitHub und wurde gestoppt.',
+        );
+      }
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['Accept'] = 'application/octet-stream';
+      if (offset > 0) request.headers['Range'] = 'bytes=$offset-';
+      final response = await client
+          .send(request)
+          .timeout(const Duration(seconds: 15));
+      final location = response.headers['location'];
+      if (response.statusCode < 300 ||
+          response.statusCode >= 400 ||
+          location == null) {
+        return response;
+      }
+      await response.stream.drain<void>();
+      uri = uri.resolve(location);
+    }
+    throw const _UpdateException(
+      'Der Download führt nicht zu GitHub und wurde gestoppt.',
+    );
+  }
+
+  Future<File> _file(AppRelease release) async {
+    final folder = Directory('${(await _cache()).path}/updates');
+    await folder.create(recursive: true);
+    // The digest in the name keeps parts of a replaced file apart.
+    return File('${folder.path}/${release.digest.substring(0, 16)}.apk');
+  }
+
+  /// Removes installed or outdated APKs, including those of the updater used
+  /// up to version 1.10.3.
+  Future<void> _tidy() async {
+    try {
+      final root = await _cache();
+      final release = _release;
+      final keep = release == null ? null : (await _file(release)).path;
+      final updates = Directory('${root.path}/updates');
+      final stale = [
+        await for (final entry in root.list())
+          if (entry is File &&
+              RegExp(
+                r'^dieseldusel-[0-9].*\.apk$',
+              ).hasMatch(entry.uri.pathSegments.last))
+            entry,
+        if (await updates.exists())
+          await for (final entry in updates.list())
+            if (entry is File && entry.path != keep) entry,
+      ];
+      for (final file in stale) {
+        await file.delete();
+      }
+    } on FileSystemException {
+      // Android clears the cache itself when space runs low.
+    }
+  }
+
+  static String _describe(Object error, String action) => switch (error) {
+    _UpdateException(:final message) => message,
+    PlatformException(:final message?) => message,
+    PlatformException() || MissingPluginException() =>
+      'Die Installation konnte nicht gestartet werden.',
+    TimeoutException() =>
+      '$action dauert zu lange. Prüfe die Verbindung und versuche es noch einmal.',
+    SocketException() || http.ClientException() =>
+      '$action braucht eine Internetverbindung. Versuche es gleich noch einmal.',
+    FileSystemException() =>
+      'Das Update konnte nicht gespeichert werden. Prüfe den freien Speicher.',
+    _ => '$action hat nicht geklappt. Versuche es später noch einmal.',
+  };
 
   /// SemVer comparison used by the updater and its tests.
   static bool isNewerVersion(String remote, String local) {
@@ -193,410 +401,11 @@ class AppUpdater {
     if (remoteVersion == null || localVersion == null) return false;
     return remoteVersion.compareTo(localVersion) > 0;
   }
-
-  static Future<void> showUpdateDialog(
-    BuildContext context,
-    Map<String, dynamic> update, {
-    bool Function()? canShow,
-  }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final version = update['version']?.toString() ?? '';
-    if (prefs.getString('dismissed_update') == version ||
-        !context.mounted ||
-        canShow?.call() == false) {
-      return;
-    }
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        final scheme = Theme.of(dialogContext).colorScheme;
-        return AlertDialog(
-          icon: Icon(Icons.system_update_alt_rounded, color: scheme.primary),
-          title: Text('Update $version'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  update['name']?.toString() ?? 'Update verfügbar',
-                  style: Theme.of(dialogContext).textTheme.titleMedium,
-                ),
-                if ((update['body']?.toString() ?? '').isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 280),
-                    child: Markdown(
-                      data: update['body'].toString(),
-                      shrinkWrap: true,
-                      selectable: true,
-                      padding: EdgeInsets.zero,
-                      styleSheet: MarkdownStyleSheet.fromTheme(
-                        Theme.of(dialogContext),
-                      ),
-                      onTapLink: (_, href, _) async {
-                        final uri = Uri.tryParse(href ?? '');
-                        if (uri != null && uri.scheme == 'https') {
-                          await launchUrl(
-                            uri,
-                            mode: LaunchMode.externalApplication,
-                          );
-                        }
-                      },
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                await prefs.setString('dismissed_update', version);
-                if (dialogContext.mounted) Navigator.pop(dialogContext);
-              },
-              child: const Text('Später'),
-            ),
-            OutlinedButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-                _openBrowserDownload(context, update['url']?.toString() ?? '');
-              },
-              child: const Text('Im Browser'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-                _downloadAndInstall(
-                  context,
-                  url: update['url']?.toString() ?? '',
-                  version: version,
-                  apkName: update['apk_name']?.toString() ?? 'app.apk',
-                  expectedSize: (update['size'] as num?)?.toInt(),
-                  checksumUrl: update['sha256_url']?.toString(),
-                );
-              },
-              child: const Text('Installieren'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  static Future<void> _downloadAndInstall(
-    BuildContext context, {
-    required String url,
-    required String version,
-    required String apkName,
-    required int? expectedSize,
-    String? checksumUrl,
-  }) async {
-    final uri = Uri.tryParse(url);
-    if (!_isRepositoryReleaseUri(uri) ||
-        expectedSize == null ||
-        expectedSize <= 0 ||
-        expectedSize > _maxApkBytes) {
-      _showError(context, 'Der APK-Link oder die Dateigröße ist ungültig.');
-      return;
-    }
-
-    final progress = ValueNotifier<double?>(null);
-    final status = ValueNotifier<String>('Verbindung wird geprüft …');
-    var dialogOpen = true;
-    final dialogFuture = showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          icon: const Icon(Icons.download_rounded),
-          title: const Text('Update wird geladen'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ValueListenableBuilder<String>(
-                valueListenable: status,
-                builder: (_, value, _) => Text(value),
-              ),
-              const SizedBox(height: 16),
-              ValueListenableBuilder<double?>(
-                valueListenable: progress,
-                builder: (_, value, _) => Column(
-                  children: [
-                    LinearProgressIndicator(value: value),
-                    const SizedBox(height: 8),
-                    Text(
-                      value == null
-                          ? 'Bitte warten'
-                          : '${(value * 100).round()} %',
-                      style: Theme.of(dialogContext).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    void closeDialog() {
-      if (!dialogOpen || !context.mounted) return;
-      dialogOpen = false;
-      Navigator.of(context, rootNavigator: true).pop();
-    }
-
-    final client = http.Client();
-    File? file;
-    IOSink? fileSink;
-    try {
-      String? expectedDigest;
-      final checksumUri = Uri.tryParse(checksumUrl ?? '');
-      if (checksumUrl != null && checksumUrl.isNotEmpty) {
-        if (!_isRepositoryReleaseUri(checksumUri)) {
-          throw const FormatException('Die Prüfsummen-URL ist ungültig.');
-        }
-        status.value = 'SHA-256-Prüfsumme wird geladen …';
-        expectedDigest = await _fetchExpectedDigest(
-          client,
-          checksumUri!,
-          apkName,
-        );
-      }
-
-      status.value = 'APK wird geladen …';
-      final response = await _sendTrustedGet(client, uri!);
-      if (response.statusCode != HttpStatus.ok) {
-        await response.stream.drain<void>();
-        throw HttpException(
-          'Download-Server antwortet mit ${response.statusCode}.',
-          uri: uri,
-        );
-      }
-
-      final contentType = response.headers['content-type']
-          ?.split(';')
-          .first
-          .trim()
-          .toLowerCase();
-      const allowedContentTypes = {
-        'application/vnd.android.package-archive',
-        'application/octet-stream',
-        'binary/octet-stream',
-      };
-      if (contentType == null || !allowedContentTypes.contains(contentType)) {
-        await response.stream.drain<void>();
-        throw const FormatException('Der Download ist keine APK-Datei.');
-      }
-
-      final contentLength = response.contentLength;
-      if (contentLength != null && contentLength != expectedSize) {
-        await response.stream.drain<void>();
-        throw const FormatException(
-          'Die APK-Größe stimmt nicht mit dem Release überein.',
-        );
-      }
-
-      final tempDirectory = await getTemporaryDirectory();
-      file = File('${tempDirectory.path}/dieseldusel-$version.apk');
-      fileSink = file.openWrite();
-      final digestCollector = _DigestCollector();
-      final digestSink = expectedDigest == null
-          ? null
-          : sha256.startChunkedConversion(digestCollector);
-      var received = 0;
-
-      await for (final chunk in response.stream.timeout(
-        const Duration(seconds: 30),
-      )) {
-        received += chunk.length;
-        if (received > expectedSize || received > _maxApkBytes) {
-          throw const FormatException('Die APK ist größer als angekündigt.');
-        }
-        fileSink.add(chunk);
-        digestSink?.add(chunk);
-        progress.value = (received / expectedSize).clamp(0, 1);
-        status.value =
-            '${(received / 1024 / 1024).toStringAsFixed(1)} MB geladen';
-      }
-
-      await fileSink.flush();
-      await fileSink.close();
-      fileSink = null;
-      digestSink?.close();
-
-      if (received != expectedSize) {
-        throw const FormatException('Die APK wurde nicht vollständig geladen.');
-      }
-      if (expectedDigest != null &&
-          digestCollector.digest?.toString().toLowerCase() != expectedDigest) {
-        throw const FormatException(
-          'Die SHA-256-Prüfsumme stimmt nicht überein.',
-        );
-      }
-
-      final randomAccessFile = await file.open();
-      final signature = await randomAccessFile.read(4);
-      await randomAccessFile.close();
-      if (signature.length != 4 ||
-          signature[0] != 0x50 ||
-          signature[1] != 0x4b ||
-          signature[2] != 0x03 ||
-          signature[3] != 0x04) {
-        throw const FormatException(
-          'Die Datei besitzt kein gültiges APK-Format.',
-        );
-      }
-
-      status.value = expectedDigest == null
-          ? 'Download geprüft – Android prüft die Signatur …'
-          : 'Prüfsumme bestätigt – Installation wird geöffnet …';
-      closeDialog();
-      final result = await OpenFilex.open(
-        file.path,
-        type: 'application/vnd.android.package-archive',
-      );
-      if (result.type != ResultType.done && context.mounted) {
-        _showError(
-          context,
-          'Installation konnte nicht geöffnet werden: ${result.message}',
-        );
-      }
-    } catch (error) {
-      await fileSink?.close();
-      if (file != null && await file.exists()) await file.delete();
-      closeDialog();
-      if (context.mounted) {
-        _showError(context, 'Download fehlgeschlagen: $error');
-      }
-    } finally {
-      client.close();
-      if (dialogOpen) closeDialog();
-      await dialogFuture;
-      progress.dispose();
-      status.dispose();
-    }
-  }
-
-  static Future<http.StreamedResponse> _sendTrustedGet(
-    http.Client client,
-    Uri initialUri,
-  ) async {
-    var currentUri = initialUri;
-    for (var redirectCount = 0; redirectCount <= 5; redirectCount++) {
-      if (!_isTrustedGitHubUri(currentUri)) {
-        throw const FormatException('Der Download verlässt GitHub.');
-      }
-      final request = http.Request('GET', currentUri)
-        ..followRedirects = false
-        ..headers['Accept'] = 'application/octet-stream';
-      final response = await client
-          .send(request)
-          .timeout(const Duration(seconds: 15));
-      if (!response.isRedirect) return response;
-
-      final location = response.headers['location'];
-      await response.stream.drain<void>();
-      if (location == null) {
-        throw const FormatException(
-          'GitHub lieferte eine ungültige Weiterleitung.',
-        );
-      }
-      currentUri = currentUri.resolve(location);
-    }
-    throw const FormatException('Zu viele Download-Weiterleitungen.');
-  }
-
-  static Future<String> _fetchExpectedDigest(
-    http.Client client,
-    Uri checksumUri,
-    String apkName,
-  ) async {
-    final response = await _sendTrustedGet(client, checksumUri);
-    if (response.statusCode != HttpStatus.ok) {
-      await response.stream.drain<void>();
-      throw HttpException(
-        'Prüfsumme konnte nicht geladen werden.',
-        uri: checksumUri,
-      );
-    }
-
-    final bytes = <int>[];
-    await for (final chunk in response.stream.timeout(
-      const Duration(seconds: 15),
-    )) {
-      bytes.addAll(chunk);
-      if (bytes.length > _maxChecksumBytes) {
-        throw const FormatException('Die Prüfsummendatei ist unerwartet groß.');
-      }
-    }
-    final text = utf8.decode(bytes, allowMalformed: false);
-    final digestPattern = RegExp(r'\b[a-fA-F0-9]{64}\b');
-    for (final line in const LineSplitter().convert(text)) {
-      if (line.contains(apkName)) {
-        final match = digestPattern.firstMatch(line);
-        if (match != null) return match.group(0)!.toLowerCase();
-      }
-    }
-    final fallback = digestPattern.firstMatch(text);
-    if (fallback == null) {
-      throw const FormatException('Keine SHA-256-Prüfsumme gefunden.');
-    }
-    return fallback.group(0)!.toLowerCase();
-  }
-
-  static Future<void> _openBrowserDownload(
-    BuildContext context,
-    String url,
-  ) async {
-    final uri = Uri.tryParse(url);
-    if (!_isRepositoryReleaseUri(uri)) {
-      _showError(context, 'Der APK-Link ist ungültig.');
-      return;
-    }
-    final launched = await launchUrl(
-      uri!,
-      mode: LaunchMode.externalApplication,
-    );
-    if (!launched && context.mounted) {
-      _showError(context, 'Der Browser konnte nicht geöffnet werden.');
-    }
-  }
-
-  static bool _isRepositoryReleaseUri(Uri? uri) {
-    if (uri == null || uri.scheme != 'https' || uri.host != 'github.com') {
-      return false;
-    }
-    return uri.path.startsWith('/$_repoOwner/$_repoName/releases/download/');
-  }
-
-  static bool _isTrustedGitHubUri(Uri uri) {
-    if (uri.scheme != 'https' || uri.userInfo.isNotEmpty) return false;
-    final host = uri.host.toLowerCase();
-    return host == 'github.com' ||
-        host == 'release-assets.githubusercontent.com' ||
-        host.endsWith('.githubusercontent.com');
-  }
-
-  static void _showError(BuildContext context, String message) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
-  }
 }
 
-class _DigestCollector implements Sink<Digest> {
-  Digest? digest;
-
-  @override
-  void add(Digest data) => digest = data;
-
-  @override
-  void close() {}
+class _UpdateException implements Exception {
+  const _UpdateException(this.message);
+  final String message;
 }
 
 class _SemanticVersion implements Comparable<_SemanticVersion> {

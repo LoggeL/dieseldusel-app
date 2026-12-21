@@ -28,8 +28,23 @@ class MainActivity : FlutterActivity() {
     private data class PendingBackup(val file: File, val result: MethodChannel.Result)
     private var pendingBackup: PendingBackup? = null
 
+    private var updateInstaller: UpdateInstaller? = null
+
+    override fun onDestroy() {
+        updateInstaller?.dispose()
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val installer = UpdateInstaller(this).also { updateInstaller = it }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "install" -> installer.install(call.argument<String>("path"), result)
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -199,6 +214,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val STORAGE_CHANNEL = "dieseldusel/storage"
+        private const val UPDATE_CHANNEL = "dieseldusel/updates"
         private const val STORAGE_PERMISSION_REQUEST = 7001
         private const val BACKUP_REQUEST = 7002
     }
