@@ -5,6 +5,7 @@ COPY pubspec.yaml pubspec.lock ./
 RUN flutter pub get
 COPY . .
 RUN flutter build web --release --no-web-resources-cdn --no-wasm-dry-run
+RUN sh server/version.sh build/web
 
 FROM httpd:2.4-alpine
 COPY server/httpd.conf /etc/dieseldusel.conf
