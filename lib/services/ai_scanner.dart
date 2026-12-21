@@ -9,7 +9,7 @@ import 'package:image/image.dart' as image;
 import '../platform/platform.dart';
 
 class AiScanner {
-  static const defaultModel = 'google/gemini-3-flash-preview';
+  static const defaultModel = 'google/gemini-3.5-flash-lite';
   static const int maxSourceBytes = 25 * 1024 * 1024;
   static const int maxUploadBytes = 8 * 1024 * 1024;
   static const int maxImageDimension = 1600;

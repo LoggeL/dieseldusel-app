@@ -95,4 +95,22 @@ void main() {
       expect((await ScanPreferences.load()).keepPhotos, isTrue);
     },
   );
+
+  test('the default model follows the app, an own choice stays', () async {
+    const key = 'openrouter_model';
+    SharedPreferences.setMockInitialValues({
+      key: 'google/gemini-3-flash-preview',
+    });
+    var settings = await ScanPreferences.load();
+    expect(settings.model, AiScanner.defaultModel);
+
+    await settings.saveProfile(key: 'k', name: '', model: settings.model);
+    final values = await SharedPreferences.getInstance();
+    expect(values.getString(key), isEmpty);
+    expect(settings.model, AiScanner.defaultModel);
+
+    await settings.saveProfile(key: 'k', name: '', model: ' own/model ');
+    settings = await ScanPreferences.load();
+    expect(settings.scanner?.model, 'own/model');
+  });
 }

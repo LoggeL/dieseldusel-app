@@ -13,6 +13,9 @@ class ScanPreferences {
   static const _key = 'openrouter_api_key';
   static const _model = 'openrouter_model';
 
+  /// Older versions stored their default as if the user had chosen it.
+  static const _formerDefault = 'google/gemini-3-flash-preview';
+
   static Future<ScanPreferences> load() async =>
       ScanPreferences._(await SharedPreferences.getInstance());
 
@@ -21,7 +24,9 @@ class ScanPreferences {
   String get apiKey => _values.getString(_key)?.trim() ?? '';
   String get model {
     final value = _values.getString(_model)?.trim() ?? '';
-    return value.isEmpty ? AiScanner.defaultModel : value;
+    return value.isEmpty || value == _formerDefault
+        ? AiScanner.defaultModel
+        : value;
   }
 
   AiScanner? get scanner =>
@@ -40,9 +45,10 @@ class ScanPreferences {
   }) async {
     final saved = await Future.wait([
       _values.setString(_key, key.trim()),
+      // Empty stands for the default, so a later one takes effect.
       _values.setString(
         _model,
-        model.trim().isEmpty ? AiScanner.defaultModel : model.trim(),
+        model.trim() == AiScanner.defaultModel ? '' : model.trim(),
       ),
       _values.setString(_name, name.trim()),
     ]);
