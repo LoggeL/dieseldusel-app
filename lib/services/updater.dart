@@ -36,7 +36,7 @@ class UpdateCheckResult {
 
 class AppUpdater {
   // The separately installed preview must never offer production APKs.
-  static const enabled = !kProfileMode;
+  static const enabled = !kProfileMode && !kIsWeb;
 
   static Future<UpdateCheckResult> checkForUpdate() async {
     try {

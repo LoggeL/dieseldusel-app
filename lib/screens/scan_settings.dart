@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import '../services/scan_preferences.dart';
-import '../widgets/app_ui.dart';
 
 class ScanSettings extends StatefulWidget {
   const ScanSettings({super.key});
@@ -76,7 +75,12 @@ class _ScanSettingsState extends State<ScanSettings> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final enabled = _prefs != null && !_busy;
+    final quiet = theme.textTheme.bodyMedium?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
     return Scaffold(
       appBar: AppBar(title: const Text('Scan & Profil')),
       body: SafeArea(
@@ -89,15 +93,20 @@ class _ScanSettingsState extends State<ScanSettings> {
               child: ListView(
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: const EdgeInsets.all(AppSpacing.page),
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.page,
+                  AppSpacing.sm,
+                  AppSpacing.page,
+                  AppSpacing.xxl,
+                ),
                 children: [
-                  const StatusBanner(
-                    title: 'Automatische Erkennung',
-                    message:
-                        'Beim Auslesen sendest du die gewählten Bilder an OpenRouter. Du kannst Fotos auch offline anhängen und die Werte selbst eintragen.',
-                    icon: Icons.document_scanner_outlined,
+                  Text('Fotos auslesen', style: theme.textTheme.titleLarge),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    'Mit einem Key von OpenRouter trägt die App Kilometer, Menge und Betrag aus deinen Fotos ein. Dafür sendest du das jeweilige Bild an OpenRouter.',
+                    style: quiet,
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: AppSpacing.lg),
                   TextFormField(
                     controller: _key,
                     enabled: enabled,
@@ -121,41 +130,73 @@ class _ScanSettingsState extends State<ScanSettings> {
                     ),
                     validator: _validateToken,
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: AppSpacing.md),
                   TextFormField(
                     controller: _model,
                     enabled: enabled,
                     autocorrect: false,
                     enableSuggestions: false,
+                    textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
                       labelText: 'Modell-ID',
                       helperText: 'Leer lassen für das Standardmodell',
+                      helperMaxLines: 2,
                     ),
                     validator: _validateToken,
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: AppSpacing.xxl),
+                  Text('Teilen', style: theme.textTheme.titleLarge),
+                  const SizedBox(height: AppSpacing.md),
                   TextFormField(
                     controller: _name,
                     enabled: enabled,
                     textCapitalization: TextCapitalization.words,
+                    textInputAction: TextInputAction.done,
                     decoration: const InputDecoration(
                       labelText: 'Dein Name (optional)',
                       helperText: 'Als Betreff beim Teilen der JSON-Datei',
                       helperMaxLines: 3,
                     ),
                   ),
-                  const SizedBox(height: 24),
-                  if (_error != null)
-                    Text(
-                      _error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+      bottomNavigationBar: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SafeArea(
+          top: false,
+          minimum: const EdgeInsets.fromLTRB(
+            AppSpacing.page,
+            AppSpacing.xs,
+            AppSpacing.page,
+            AppSpacing.sm,
+          ),
+          child: Align(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 580),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_error case final error?)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+                      child: Text(
+                        error,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.error,
+                        ),
                       ),
                     ),
-                  FilledButton.icon(
+                  FilledButton(
                     onPressed: enabled ? _save : null,
-                    icon: const Icon(Icons.check_rounded),
-                    label: const Text('Speichern'),
+                    child: const Text('Speichern'),
                   ),
                 ],
               ),

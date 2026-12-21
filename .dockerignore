@@ -1,0 +1,12 @@
+.git
+.dart_tool
+.idea
+.github
+build
+android
+ios
+test
+**/*.jks
+**/*.keystore
+**/key.properties
+**/.env*

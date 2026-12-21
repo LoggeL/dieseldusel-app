@@ -1,0 +1,2 @@
+Roboto (Apache-Lizenz, siehe Roboto_LICENSE.txt). Der Name unter roboto/v32
+ist der feste Pfad, unter dem Flutter seine Standardschrift Regular sucht.

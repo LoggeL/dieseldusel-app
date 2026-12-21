@@ -1,13 +1,19 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../models/logbook.dart';
 import '../services/fuel_log_repository.dart';
+import '../services/legacy_migration.dart';
+import '../services/remote/remote_backup.dart';
+import '../services/scan_preferences.dart';
+import '../services/theme_preference.dart';
 import '../services/updater.dart';
 import '../theme/app_theme.dart';
-import '../services/scan_preferences.dart';
 import '../widgets/app_ui.dart';
-import '../widgets/backup_panel.dart';
+import '../widgets/motion.dart';
+import '../widgets/pill_switch.dart';
+import '../widgets/remote_status.dart';
 import 'scan_settings.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -16,12 +22,16 @@ class SettingsScreen extends StatefulWidget {
     required this.book,
     required this.repository,
     required this.onRefresh,
+    required this.onOpenData,
+    required this.onOpenRemote,
+    this.remote,
     this.isActive = true,
-    this.backupKey,
   });
 
   final bool isActive;
-  final Key? backupKey;
+  final RemoteBackupService? remote;
+  final VoidCallback onOpenData;
+  final VoidCallback onOpenRemote;
   final Logbook book;
   final FuelLogRepository repository;
   final Future<void> Function() onRefresh;
@@ -90,7 +100,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Alle ${widget.book.logs.length} Einträge und ihre lokalen Fotos gehen dauerhaft verloren. Ein ZIP-Backup kannst du vorher unter „Daten & Backup“ erstellen.',
+                  'Alle ${widget.book.logs.length} Einträge und ihre Fotos werden von diesem Gerät gelöscht. Sicherungen auf deinem Server bleiben erhalten.',
                 ),
                 const SizedBox(height: 8),
                 CheckboxListTile(
@@ -129,6 +139,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _busy = true);
     try {
       await widget.repository.clearAll();
+      try {
+        await LegacyMigration(widget.repository).discardCopy();
+      } on Exception {
+        // The logbook itself is already empty.
+      }
       await widget.onRefresh();
       if (mounted) _message('Fahrtenbuch geleert');
     } catch (_) {
@@ -141,81 +156,192 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 690),
-            child: RefreshIndicator(
-              onRefresh: widget.onRefresh,
-              child: SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(AppSpacing.page),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+    final book = widget.book;
+    final appearance = ThemeScope.maybeOf(context);
+    return LogbookPage(
+      onRefresh: widget.onRefresh,
+      header: const PageIntro(title: 'Mehr'),
+      children: [
+        const SizedBox(height: AppSpacing.lg),
+        if (widget.remote case final remote?) ...[
+          PressScale(
+            child: _RemoteCard(remote: remote, onTap: widget.onOpenRemote),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+        ],
+        _Group(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.folder_zip_outlined),
+              title: const Text('Dateien'),
+              subtitle: const Text('Import, Export und ZIP-Backup'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: widget.onOpenData,
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        const SectionHeader(title: 'Erfassung'),
+        const SizedBox(height: AppSpacing.sm),
+        _Group(
+          children: [
+            SwitchListTile(
+              secondary: const Icon(Icons.photo_library_outlined),
+              title: const Text('Scan-Fotos behalten'),
+              subtitle: Text(
+                _loadError
+                    ? 'Einstellung konnte nicht geladen werden.'
+                    : 'Speichert Cockpit und Beleg zum Tankstopp',
+              ),
+              value: _savePhotos ?? false,
+              onChanged: _saving || _savePhotos == null ? null : _setSavePhotos,
+            ),
+            ListTile(
+              leading: const Icon(Icons.document_scanner_outlined),
+              title: const Text('Scan & Profil'),
+              subtitle: const Text('OpenRouter, Modell und Name'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.push<bool>(
+                context,
+                sharedAxisRoute((_) => const ScanSettings()),
+              ),
+            ),
+          ],
+        ),
+        if (appearance != null) ...[
+          const SizedBox(height: AppSpacing.xl),
+          const SectionHeader(title: 'Darstellung'),
+          const SizedBox(height: AppSpacing.sm),
+          PillSwitch(
+            values: ThemeMode.values,
+            value: appearance.value,
+            label: (mode) => switch (mode) {
+              ThemeMode.system => 'Automatisch',
+              ThemeMode.light => 'Hell',
+              ThemeMode.dark => 'Dunkel',
+            },
+            onChanged: appearance.choose,
+          ),
+        ],
+        const SizedBox(height: AppSpacing.xl),
+        const SectionHeader(title: 'App'),
+        const SizedBox(height: AppSpacing.sm),
+        _Group(
+          children: [
+            _Version(isActive: widget.isActive),
+            ListTile(
+              leading: const Icon(Icons.description_outlined),
+              title: const Text('Lizenzen'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => showLicensePage(
+                context: context,
+                applicationName: 'DieselDusel',
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: theme.colorScheme.error,
+            ),
+            icon: const Icon(Icons.delete_outline_rounded, size: 20),
+            label: const Text('Alle Fahrten löschen'),
+            onPressed: _busy || book.logs.isEmpty ? null : _clear,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One quiet surface for rows that belong together.
+class _Group extends StatelessWidget {
+  const _Group({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      borderRadius: BorderRadius.circular(AppRadii.large),
+      clipBehavior: Clip.antiAlias,
+      child: Column(children: children),
+    );
+  }
+}
+
+class _RemoteCard extends StatelessWidget {
+  const _RemoteCard({required this.remote, required this.onTap});
+
+  final RemoteBackupService remote;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return ListenableBuilder(
+      listenable: remote,
+      builder: (context, _) {
+        final state = remote.state;
+        final safe = state.isConfigured && state.phase != RemotePhase.failed;
+        final color = safe ? AppColors.onFuel : scheme.onSecondaryContainer;
+        return Material(
+          borderRadius: BorderRadius.circular(AppRadii.large),
+          clipBehavior: Clip.antiAlias,
+          child: Ink(
+            decoration: BoxDecoration(
+              color: safe ? null : scheme.secondaryContainer,
+              gradient: safe
+                  ? const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [AppColors.fuelTop, AppColors.fuelBottom],
+                    )
+                  : null,
+            ),
+            child: InkWell(
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                child: Row(
                   children: [
-                    PageIntro(key: widget.backupKey, title: 'Einstellungen'),
-                    const SizedBox(height: AppSpacing.lg),
-                    BackupPanel(
-                      book: widget.book,
-                      repository: widget.repository,
-                      onRefresh: widget.onRefresh,
-                      isActive: widget.isActive,
-                      onBusy: (busy) => setState(() => _busy = busy),
-                    ),
-                    const Divider(height: 32),
-                    Text(
-                      'Fotos & Erfassung',
-                      style: theme.textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 8),
-                    SwitchListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                      title: const Text('Scan-Fotos behalten'),
-                      subtitle: Text(
-                        _loadError
-                            ? 'Einstellung konnte nicht geladen werden.'
-                            : 'Cockpit und Beleg beim Speichern lokal ablegen. Du kannst das pro Tankstopp ändern.',
-                      ),
-                      value: _savePhotos ?? false,
-                      onChanged: _saving || _savePhotos == null
-                          ? null
-                          : _setSavePhotos,
-                    ),
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                      leading: const Icon(Icons.document_scanner_outlined),
-                      title: const Text('Scan & Profil'),
-                      subtitle: const Text('OpenRouter, Modell und Name'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => Navigator.push<bool>(
-                        context,
-                        MaterialPageRoute(builder: (_) => const ScanSettings()),
+                    Icon(remoteIcon(state.phase), color: color, size: 32),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Remote-Backup',
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              color: color,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            state.phase == RemotePhase.off
+                                ? 'Sichere dein Fahrtenbuch auf deinem eigenen Server'
+                                : describeRemote(state),
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: color,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const Divider(height: 32),
-                    _Version(isActive: widget.isActive),
-                    const SizedBox(height: 24),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        foregroundColor: theme.colorScheme.error,
-                      ),
-                      icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                      label: const Text('Alle Fahrten löschen'),
-                      onPressed: _busy || widget.book.logs.isEmpty
-                          ? null
-                          : _clear,
-                    ),
-                    const SizedBox(height: 24),
+                    Icon(Icons.chevron_right_rounded, color: color),
                   ],
                 ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -283,17 +409,15 @@ class _VersionState extends State<_Version> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ListTile(
-          contentPadding: const EdgeInsets.symmetric(horizontal: 6),
           title: Text('DieselDusel $_version'),
           subtitle: Text(
             AppUpdater.enabled
                 ? (_status ?? 'Nach Updates suchen')
+                : kIsWeb
+                ? 'Web-Version, nach dem Neuladen aktuell'
                 : 'Separate Vorschau mit eigenem Fahrtenbuch',
           ),
-          leading: Icon(
-            Icons.local_gas_station_rounded,
-            color: Theme.of(context).colorScheme.primary,
-          ),
+          leading: const Icon(Icons.local_gas_station_outlined),
           trailing: AppUpdater.enabled ? const Icon(Icons.sync_rounded) : null,
           onTap: AppUpdater.enabled && !_checking ? _check : null,
         ),

@@ -1,10 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../platform/platform.dart';
 import 'full_backup.dart';
 
 /// The picker owns the destination. A cancelled or failed copy is never
@@ -36,9 +38,15 @@ class BackupExport {
       final stamp = now.toIso8601String().substring(0, 19).replaceAll(':', '-');
       final file = File(p.join(working.path, 'DieselDusel_$stamp.zip'));
       final summary = await backup.create(file);
-      final name = await _channel.invokeMethod<String>('saveBackup', {
-        'path': file.path,
-      });
+      final String? name;
+      if (kIsWeb) {
+        name = p.basename(file.path);
+        downloadFile(name, await file.readAsBytes());
+      } else {
+        name = await _channel.invokeMethod<String>('saveBackup', {
+          'path': file.path,
+        });
+      }
       if (name == null) return null;
       try {
         final prefs = await SharedPreferences.getInstance();

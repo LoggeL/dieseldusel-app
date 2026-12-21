@@ -9,5 +9,6 @@ class ScanScreen extends ManualEntryScreen {
     super.scanner,
     super.repository,
     super.onOpenSettings,
+    super.book,
   }) : super(startWithPhotos: true);
 }

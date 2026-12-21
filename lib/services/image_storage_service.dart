@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/scan_photo.dart';
+import '../platform/platform.dart';
 
 /// Owns the private originals, independent of temporary picker files.
 class ImageStorageService {
@@ -90,6 +91,7 @@ class ImageStorageService {
           throw const FileSystemException('Das Foto ist unvollständig.');
         }
       }
+      await syncFiles();
       return saved;
     } catch (_) {
       await rollbackPhotos(saved);
@@ -111,6 +113,7 @@ class ImageStorageService {
         // This destination is already gone.
       }
     }
+    await syncFiles();
   }
 
   Future<void> deleteImage(int entryId) async =>
@@ -119,6 +122,7 @@ class ImageStorageService {
   Future<void> deleteAllImages() async {
     final dir = await _imagesDir();
     if (await dir.exists()) await dir.delete(recursive: true);
+    await syncFiles();
   }
 
   Future<String> saveImage(int entryId, String sourcePath) async =>

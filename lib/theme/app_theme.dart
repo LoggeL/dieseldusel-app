@@ -1,19 +1,30 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-/// Shared visual tokens for DieselDusel's instrument-cluster design language.
+/// "Petrol & Diesel": deep petrol surfaces and one living material, the
+/// amber fuel itself. The fuel gradient is identical in both brightnesses.
 abstract final class AppColors {
-  static const ink = Color(0xFF0B0E12);
-  static const inkRaised = Color(0xFF101419);
-  static const panel = Color(0xFF161B22);
-  static const panelHigh = Color(0xFF202730);
-  static const line = Color(0xFF414C59);
-  static const mint = Color(0xFF65F2BC);
-  static const mintSoft = Color(0xFF123D33);
-  static const amber = Color(0xFFFFBE71);
-  static const amberSoft = Color(0xFF422E19);
-  static const ice = Color(0xFFF2F5F8);
-  static const muted = Color(0xFFACB7C4);
-  static const danger = Color(0xFFFF8787);
+  static const ink = Color(0xFF04191C);
+  static const inkRaised = Color(0xFF072226);
+  static const panel = Color(0xFF0B2B30);
+  static const panelHigh = Color(0xFF123A40);
+  static const line = Color(0xFF3A6A71);
+  static const diesel = Color(0xFFFFB627);
+  static const dieselSoft = Color(0xFF45330C);
+  static const aqua = Color(0xFF74E4D3);
+  static const aquaSoft = Color(0xFF0E4547);
+  static const ice = Color(0xFFF0F8F5);
+  static const muted = Color(0xFFA6C2C1);
+  static const danger = Color(0xFFFF9080);
+
+  static const petrol = Color(0xFF07515B);
+
+  static const fuelSurface = Color(0xFFFFCB4D);
+  static const fuelTop = Color(0xFFFFB627);
+  static const fuelBottom = Color(0xFFF2711C);
+
+  /// Text and icons on top of the fuel, in every theme.
+  static const onFuel = Color(0xFF2A1500);
 }
 
 abstract final class AppSpacing {
@@ -30,8 +41,47 @@ abstract final class AppSpacing {
 abstract final class AppRadii {
   static const small = 12.0;
   static const medium = 16.0;
-  static const large = 22.0;
+  static const large = 24.0;
+  static const hero = 36.0;
   static const pill = 999.0;
+}
+
+/// Durations and curves for the whole app. Movement always honours the
+/// system's "remove animations" setting.
+abstract final class AppMotion {
+  static const quick = Duration(milliseconds: 160);
+  static const base = Duration(milliseconds: 300);
+  static const slow = Duration(milliseconds: 480);
+  static const count = Duration(milliseconds: 700);
+
+  static const enter = Cubic(0.05, 0.7, 0.1, 1);
+  static const exit = Cubic(0.3, 0, 0.8, 0.15);
+  static const move = Cubic(0.2, 0, 0, 1);
+
+  static bool reduced(BuildContext context) =>
+      MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
+  static Duration of(BuildContext context, Duration duration) =>
+      reduced(context) ? Duration.zero : duration;
+}
+
+/// Condensed gauge numerals. Tabular, so counting values never jitter.
+abstract final class AppNumerals {
+  static const family = 'FiraCondensed';
+
+  static TextStyle style(double size, {Color? color, double height = 1}) =>
+      TextStyle(
+        fontFamily: family,
+        fontWeight: FontWeight.w700,
+        fontSize: size,
+        height: height,
+        color: color,
+        letterSpacing: size > 60 ? -1.5 : -0.2,
+        fontFeatures: const [
+          FontFeature.tabularFigures(),
+          FontFeature.liningFigures(),
+        ],
+      );
 }
 
 abstract final class AppTheme {
@@ -42,69 +92,61 @@ abstract final class AppTheme {
     final isDark = brightness == Brightness.dark;
     final scheme =
         ColorScheme.fromSeed(
-          seedColor: AppColors.mint,
+          seedColor: AppColors.petrol,
           brightness: brightness,
           dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
         ).copyWith(
-          primary: isDark ? AppColors.mint : const Color(0xFF006B50),
-          onPrimary: isDark ? const Color(0xFF002E23) : Colors.white,
+          primary: isDark ? AppColors.diesel : AppColors.petrol,
+          onPrimary: isDark ? AppColors.onFuel : Colors.white,
           primaryContainer: isDark
-              ? AppColors.mintSoft
-              : const Color(0xFFB0FAD9),
+              ? AppColors.dieselSoft
+              : const Color(0xFFBFE6E3),
           onPrimaryContainer: isDark
-              ? const Color(0xFFB3FADE)
-              : const Color(0xFF002116),
-          secondary: isDark ? AppColors.amber : const Color(0xFF8B4D00),
-          onSecondary: isDark ? const Color(0xFF2A1700) : Colors.white,
+              ? const Color(0xFFFFE0A3)
+              : const Color(0xFF03292E),
+          secondary: isDark ? AppColors.aqua : const Color(0xFF9A4D00),
+          onSecondary: isDark ? const Color(0xFF00302E) : Colors.white,
           secondaryContainer: isDark
-              ? AppColors.amberSoft
+              ? AppColors.aquaSoft
               : const Color(0xFFFFDCC0),
           onSecondaryContainer: isDark
-              ? const Color(0xFFFFDCB6)
+              ? const Color(0xFFC6F7EF)
               : const Color(0xFF2D1600),
-          surface: isDark ? AppColors.inkRaised : const Color(0xFFF5F7FA),
+          surface: isDark ? AppColors.inkRaised : const Color(0xFFF7FBFA),
           surfaceContainerLowest: isDark ? AppColors.ink : Colors.white,
           surfaceContainerLow: isDark
-              ? const Color(0xFF101419)
-              : const Color(0xFFEDF2F6),
-          surfaceContainer: isDark ? AppColors.panel : const Color(0xFFE9EFF4),
+              ? AppColors.inkRaised
+              : const Color(0xFFF1F7F5),
+          surfaceContainer: isDark ? AppColors.panel : Colors.white,
           surfaceContainerHigh: isDark
               ? AppColors.panelHigh
-              : const Color(0xFFE1E9F0),
+              : const Color(0xFFDDE9E7),
           surfaceContainerHighest: isDark
-              ? const Color(0xFF2C343F)
-              : const Color(0xFFD8E1EA),
-          onSurface: isDark ? AppColors.ice : const Color(0xFF131B23),
-          onSurfaceVariant: isDark ? AppColors.muted : const Color(0xFF475768),
-          outline: isDark ? AppColors.line : const Color(0xFF758396),
+              ? const Color(0xFF1B4A51)
+              : const Color(0xFFCFDFDD),
+          onSurface: isDark ? AppColors.ice : const Color(0xFF06292E),
+          onSurfaceVariant: isDark ? AppColors.muted : const Color(0xFF44646A),
+          outline: isDark ? AppColors.line : const Color(0xFF6E8E93),
           outlineVariant: isDark
-              ? const Color(0xFF29313B)
-              : const Color(0xFFCACFD8),
+              ? const Color(0xFF17424A)
+              : const Color(0xFFD0DFDD),
           error: isDark ? AppColors.danger : const Color(0xFFBA1A1A),
         );
 
     final base = ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      // Android knows its own Roboto, the web version brings it along.
+      fontFamily: kIsWeb ? 'Roboto' : null,
       colorScheme: scheme,
-      scaffoldBackgroundColor: isDark ? AppColors.ink : const Color(0xFFF5F7FA),
+      scaffoldBackgroundColor: isDark ? AppColors.ink : const Color(0xFFE8F1EF),
       visualDensity: VisualDensity.standard,
     );
 
     final textTheme = base.textTheme.copyWith(
-      displayMedium: base.textTheme.displayMedium?.copyWith(
-        fontSize: 50,
-        fontWeight: FontWeight.w800,
-        letterSpacing: -1.7,
-        height: 1.06,
-        fontFeatures: const [FontFeature.tabularFigures()],
-      ),
-      displaySmall: base.textTheme.displaySmall?.copyWith(
-        fontFeatures: const [FontFeature.tabularFigures()],
-        fontWeight: FontWeight.w800,
-        letterSpacing: -1.4,
-        height: 1.05,
-      ),
+      displayLarge: AppNumerals.style(112, color: scheme.onSurface),
+      displayMedium: AppNumerals.style(64, color: scheme.onSurface),
+      displaySmall: AppNumerals.style(40, color: scheme.onSurface),
       headlineLarge: base.textTheme.headlineLarge?.copyWith(
         fontSize: 30,
         fontWeight: FontWeight.w800,
@@ -148,7 +190,7 @@ abstract final class AppTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        toolbarHeight: 64,
+        toolbarHeight: 60,
         titleSpacing: AppSpacing.page,
         titleTextStyle: textTheme.headlineMedium?.copyWith(
           color: scheme.onSurface,
@@ -162,8 +204,18 @@ abstract final class AppTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadii.large),
-          side: BorderSide(color: scheme.outlineVariant),
         ),
+      ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+          if (kIsWeb) ...{
+            TargetPlatform.iOS: FadeForwardsPageTransitionsBuilder(),
+            TargetPlatform.macOS: FadeForwardsPageTransitionsBuilder(),
+            TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
+            TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+          },
+        },
       ),
       navigationBarTheme: NavigationBarThemeData(
         height: 72,
@@ -206,49 +258,47 @@ abstract final class AppTheme {
         fillColor: scheme.surfaceContainer,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
-          vertical: 15,
+          vertical: 10,
         ),
         prefixIconColor: scheme.onSurfaceVariant,
         suffixIconColor: scheme.onSurfaceVariant,
         labelStyle: TextStyle(color: scheme.onSurfaceVariant),
         helperStyle: TextStyle(color: scheme.onSurfaceVariant),
         errorMaxLines: 2,
-        border: OutlineInputBorder(
+        border: FilledFieldBorder(
           borderRadius: BorderRadius.circular(AppRadii.medium),
           borderSide: BorderSide(color: scheme.outlineVariant),
         ),
-        enabledBorder: OutlineInputBorder(
+        enabledBorder: FilledFieldBorder(
           borderRadius: BorderRadius.circular(AppRadii.medium),
-          borderSide: BorderSide(color: scheme.outlineVariant),
+          borderSide: BorderSide(
+            color: isDark ? Colors.transparent : scheme.outlineVariant,
+          ),
         ),
-        focusedBorder: OutlineInputBorder(
+        focusedBorder: FilledFieldBorder(
           borderRadius: BorderRadius.circular(AppRadii.medium),
           borderSide: BorderSide(color: scheme.primary, width: 1.6),
         ),
-        errorBorder: OutlineInputBorder(
+        errorBorder: FilledFieldBorder(
           borderRadius: BorderRadius.circular(AppRadii.medium),
           borderSide: BorderSide(color: scheme.error),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(48, 52),
+          minimumSize: const Size(48, 54),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadii.medium),
-          ),
-          textStyle: textTheme.labelLarge,
+          shape: const StadiumBorder(),
+          textStyle: textTheme.labelLarge?.copyWith(fontSize: 15),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(48, 52),
+          minimumSize: const Size(48, 54),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           side: BorderSide(color: scheme.outline),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadii.medium),
-          ),
-          textStyle: textTheme.labelLarge,
+          shape: const StadiumBorder(),
+          textStyle: textTheme.labelLarge?.copyWith(fontSize: 15),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
@@ -313,4 +363,50 @@ abstract final class AppTheme {
       ),
     );
   }
+}
+
+/// Lets a filled field keep its label inside while the focus ring closes
+/// all the way round. Material offers only one or the other.
+class FilledFieldBorder extends OutlineInputBorder {
+  const FilledFieldBorder({super.borderSide, super.borderRadius});
+
+  @override
+  bool get isOutline => false;
+
+  @override
+  FilledFieldBorder copyWith({
+    BorderSide? borderSide,
+    BorderRadius? borderRadius,
+    double? gapPadding,
+  }) => FilledFieldBorder(
+    borderSide: borderSide ?? this.borderSide,
+    borderRadius: borderRadius ?? this.borderRadius,
+  );
+
+  static FilledFieldBorder _mix(
+    FilledFieldBorder a,
+    FilledFieldBorder b,
+    double t,
+  ) => FilledFieldBorder(
+    borderRadius: BorderRadius.lerp(a.borderRadius, b.borderRadius, t)!,
+    borderSide: BorderSide.lerp(a.borderSide, b.borderSide, t),
+  );
+
+  @override
+  ShapeBorder? lerpFrom(ShapeBorder? a, double t) =>
+      a is FilledFieldBorder ? _mix(a, this, t) : super.lerpFrom(a, t);
+
+  @override
+  ShapeBorder? lerpTo(ShapeBorder? b, double t) =>
+      b is FilledFieldBorder ? _mix(this, b, t) : super.lerpTo(b, t);
+
+  @override
+  void paint(
+    Canvas canvas,
+    Rect rect, {
+    double? gapStart,
+    double gapExtent = 0,
+    double gapPercentage = 0,
+    TextDirection? textDirection,
+  }) => super.paint(canvas, rect, textDirection: textDirection);
 }

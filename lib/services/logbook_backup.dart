@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/fuel_log.dart';
+import '../platform/platform.dart';
 
 /// Both formats include the entire logbook, including incomplete old entries.
 /// CSV and JSON exclude scan files. Use FullBackup for entries with photos.
@@ -44,6 +46,10 @@ class LogbookBackup {
       date.toIso8601String().substring(0, 19).replaceAll(':', '-');
 
   Future<String> saveToDownloads() async {
+    if (kIsWeb) {
+      downloadFile(filename, utf8.encode(content));
+      return filename;
+    }
     final path = await _storage.invokeMethod<String>('saveToDownloads', {
       'filename': filename,
       'content': content,

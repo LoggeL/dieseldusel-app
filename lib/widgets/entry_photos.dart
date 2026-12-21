@@ -6,11 +6,18 @@ import 'package:image_picker/image_picker.dart';
 
 import '../models/scan_photo.dart';
 import '../models/scan_session.dart';
+import '../platform/platform.dart';
 import '../services/ai_scanner.dart';
 import '../services/image_storage_service.dart';
+import '../services/photo_optimizer.dart';
 import '../theme/app_theme.dart';
 import '../services/scan_preferences.dart';
+import 'motion.dart';
 import 'photo_viewer.dart';
+
+/// A warm tone for hints that ask for a second look, in both themes.
+Color cautionColor(ColorScheme scheme) =>
+    scheme.brightness == Brightness.dark ? scheme.primary : scheme.secondary;
 
 /// The picker and AI are independent. Selecting a file adds a local preview
 /// first. Recognition is optional and cannot be a prerequisite for saving.
@@ -114,7 +121,11 @@ class _EntryPhotosState extends State<EntryPhotos> {
       );
       if (!mounted || image == null) return;
       _notice = null;
-      final photo = ScanPhoto(kind, image.path);
+      final photo = ScanPhoto(
+        kind,
+        await optimizePhoto(await pickedPath(image)),
+      );
+      if (!mounted) return;
       _session.attach(photo);
       // Release the picker immediately. A second capture need not wait for
       // recognition, and the user may keep typing during both requests.
@@ -179,11 +190,12 @@ class _EntryPhotosState extends State<EntryPhotos> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    if (_loading) return const LinearProgressIndicator();
     if (_storageUnavailable) {
       return Text(
         'Fotos können gerade nicht geladen werden. Die gespeicherten Bilder bleiben erhalten.',
-        style: theme.textTheme.bodySmall?.copyWith(color: scheme.secondary),
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: cautionColor(scheme),
+        ),
       );
     }
     final photos = _session.photos;
@@ -192,143 +204,172 @@ class _EntryPhotosState extends State<EntryPhotos> {
       PhotoKind.dashboard,
       PhotoKind.receipt,
     ];
-    final hasNoKey =
+    final canRead = _scanner != null && !_session.entry.isEditing;
+    final offersSetup =
+        !_loading &&
         _scanner == null &&
         !_session.entry.isEditing &&
-        (widget.startWithPhotos || widget.onOpenSettings != null);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final minimum = 130 * MediaQuery.textScalerOf(context).scale(1);
-            final cols =
-                ((constraints.maxWidth + AppSpacing.xs) /
-                        (minimum + AppSpacing.xs))
-                    .floor()
-                    .clamp(1, kinds.length);
-            final width =
-                (constraints.maxWidth - AppSpacing.xs * (cols - 1)) / cols;
-            return Wrap(
-              spacing: AppSpacing.xs,
-              runSpacing: AppSpacing.xs,
-              children: [
-                for (final kind in kinds)
-                  SizedBox(
-                    width: width,
-                    child: _PhotoSlot(
-                      kind: kind,
-                      photo: _session[kind],
-                      onAdd: _busy ? null : () => _add(kind),
-                      onOpen: () => showPhotoViewer(
-                        context,
-                        photos,
-                        initialIndex: photos.indexOf(_session[kind]!),
+        !_session.hasPending &&
+        widget.onOpenSettings != null;
+    final note = theme.textTheme.bodyMedium?.copyWith(
+      color: cautionColor(scheme),
+    );
+    return SmoothHeight(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final minimum = 136 * MediaQuery.textScalerOf(context).scale(1);
+              final cols =
+                  ((constraints.maxWidth + AppSpacing.xs) /
+                          (minimum + AppSpacing.xs))
+                      .floor()
+                      .clamp(1, kinds.length);
+              final width =
+                  (constraints.maxWidth - AppSpacing.xs * (cols - 1)) / cols;
+              return Wrap(
+                spacing: AppSpacing.xs,
+                runSpacing: AppSpacing.xs,
+                children: [
+                  for (final kind in kinds)
+                    SizedBox(
+                      width: width,
+                      child: _PhotoSlot(
+                        kind: kind,
+                        photo: _session[kind],
+                        reading: _reading.contains(_session[kind]),
+                        prominent: canRead && widget.startWithPhotos,
+                        onAdd: _busy || _loading ? null : () => _add(kind),
+                        onOpen: () => showPhotoViewer(
+                          context,
+                          photos,
+                          initialIndex: photos.indexOf(_session[kind]!),
+                        ),
+                        onRemove: _busy || _session.isStored(kind)
+                            ? null
+                            : () => _remove(_session[kind]!),
+                        isStored: _session.isStored(kind),
                       ),
-                      onRemove: _busy || _session.isStored(kind)
-                          ? null
-                          : () => _remove(_session[kind]!),
-                      prominent: widget.startWithPhotos,
                     ),
-                  ),
-              ],
-            );
-          },
-        ),
-        if (_session.hasPending)
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            title: Text(
-              'Neue Fotos lokal behalten',
-              style: theme.textTheme.titleSmall,
-            ),
-            subtitle: _session.keepPhotos
-                ? null
-                : const Text(
-                    'Nur zur Ansicht. Neue Fotos werden nicht gespeichert.',
-                  ),
-            value: _session.keepPhotos,
-            onChanged: (value) {
-              setState(() => _session.keepPhotos = value);
-              _notify();
+                ],
+              );
             },
           ),
-        if (_reading.isNotEmpty) ...[
-          const LinearProgressIndicator(),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _reading.length == 1
-                      ? '${_reading.single.kind.label} wird gelesen …'
-                      : 'Beide Fotos werden gelesen …',
-                  style: theme.textTheme.bodySmall,
+          if (_reading.isNotEmpty)
+            Row(
+              children: [
+                const SizedBox(width: AppSpacing.xxs),
+                Expanded(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      _reading.length == 1
+                          ? '${_reading.single.kind.label} wird gelesen …'
+                          : 'Beide Fotos werden gelesen …',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ),
                 ),
-              ),
-              Flexible(
-                child: TextButton(
-                  onPressed: () {
-                    // Ignore late replies. This does not undo a sent upload.
-                    setState(_reading.clear);
-                    _notify();
-                  },
-                  child: const Text('Selbst eintragen'),
+                Flexible(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    heightFactor: 1,
+                    child: TextButton(
+                      onPressed: () {
+                        // Ignore late replies. This does not undo a sent upload.
+                        setState(_reading.clear);
+                        _notify();
+                      },
+                      child: const Text('Selbst eintragen'),
+                    ),
+                  ),
                 ),
+              ],
+            ),
+          // One row for either state, so the fields move at most once.
+          if (_session.hasPending && _reading.isEmpty)
+            Material(
+              type: MaterialType.transparency,
+              child: SwitchListTile(
+                contentPadding: const EdgeInsets.only(left: AppSpacing.xxs),
+                dense: true,
+                title: Text(
+                  'Neue Fotos lokal behalten',
+                  style: theme.textTheme.bodyMedium,
+                ),
+                subtitle: _session.keepPhotos
+                    ? null
+                    : const Text(
+                        'Nur zur Ansicht. Neue Fotos werden nicht gespeichert.',
+                      ),
+                value: _session.keepPhotos,
+                onChanged: (value) {
+                  setState(() => _session.keepPhotos = value);
+                  _notify();
+                },
               ),
-            ],
-          ),
-        ],
-        if (_notice case final notice?) ...[
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            notice,
-            style: theme.textTheme.bodySmall?.copyWith(color: scheme.secondary),
-          ),
-        ],
-        for (final failure in _failures.entries) ...[
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            '${failure.value} Du kannst die Werte von Hand eingeben.',
-            style: theme.textTheme.bodySmall?.copyWith(color: scheme.secondary),
-          ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _busy ? null : () => _read(failure.key),
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text('${failure.key.kind.label} erneut lesen'),
             ),
-          ),
-        ],
-        if (hasNoKey && !_session.hasPending) ...[
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            'Fotos bleiben lokal. Mit einem OpenRouter-Key kannst du die Werte auslesen lassen.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
+          if (_notice case final notice?) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Text(notice, style: note),
+          ],
+          for (final failure in _failures.entries) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              '${failure.value} Du kannst die Werte von Hand eingeben.',
+              style: note,
             ),
-          ),
-          if (widget.onOpenSettings != null)
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
-                onPressed: _busy ? null : _openSettings,
-                icon: const Icon(Icons.tune_rounded, size: 18),
-                label: const Text('Einstellungen öffnen'),
+                onPressed: _busy ? null : () => _read(failure.key),
+                icon: const Icon(Icons.refresh_rounded),
+                label: Text('${failure.key.kind.label} erneut lesen'),
               ),
             ),
+          ],
+          if (offersSetup)
+            // Stays one quiet line where it fits and wraps where it does not.
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: AppSpacing.xxs),
+                  child: Text(
+                    'Fotos automatisch auslesen?',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _busy ? null : _openSettings,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.xxs,
+                    ),
+                  ),
+                  child: const Text('Einstellungen öffnen'),
+                ),
+              ],
+            ),
         ],
-      ],
+      ),
     );
   }
 }
 
+/// One height for every state, so taking a photo never moves the fields.
 class _PhotoSlot extends StatelessWidget {
   const _PhotoSlot({
     required this.kind,
     required this.photo,
+    required this.reading,
     required this.prominent,
+    required this.isStored,
     required this.onAdd,
     required this.onOpen,
     required this.onRemove,
@@ -336,7 +377,9 @@ class _PhotoSlot extends StatelessWidget {
 
   final PhotoKind kind;
   final ScanPhoto? photo;
+  final bool reading;
   final bool prominent;
+  final bool isStored;
   final VoidCallback? onAdd;
   final VoidCallback onOpen;
   final VoidCallback? onRemove;
@@ -345,81 +388,194 @@ class _PhotoSlot extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final accent = kind == PhotoKind.dashboard
-        ? scheme.primary
-        : scheme.secondary;
-    final radius = BorderRadius.circular(AppRadii.medium);
-    if (photo case final image?) {
-      return Column(
-        children: [
-          SizedBox(
-            height: 92,
-            child: PhotoThumbnail(photo: image, onTap: onOpen),
-          ),
-          Row(
-            children: [
-              const SizedBox(width: AppSpacing.xs),
-              Expanded(
-                child: Text(kind.label, style: theme.textTheme.labelLarge),
-              ),
-              if (onRemove != null)
-                IconButton(
-                  onPressed: onRemove,
-                  tooltip: '${kind.label} aus Entwurf entfernen',
-                  icon: const Icon(Icons.close_rounded, size: 18),
+    final photo = this.photo;
+    final loud = prominent && photo == null;
+    final ink = loud ? scheme.onPrimaryContainer : scheme.onSurface;
+    return PressScale(
+      child: AnimatedContainer(
+        duration: AppMotion.of(context, AppMotion.base),
+        curve: AppMotion.move,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: loud ? scheme.primaryContainer : scheme.surfaceContainer,
+          borderRadius: BorderRadius.circular(AppRadii.medium),
+        ),
+        constraints: const BoxConstraints(minHeight: 60),
+        child: Material(
+          type: MaterialType.transparency,
+          child: photo == null
+              ? InkWell(
+                  onTap: onAdd,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                      vertical: AppSpacing.xs,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          kind == PhotoKind.dashboard
+                              ? Icons.speed_rounded
+                              : Icons.receipt_long_rounded,
+                          size: 24,
+                          color: loud
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                kind.label,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  color: ink,
+                                ),
+                              ),
+                              Text(
+                                loud ? 'auslesen' : 'Foto anhängen',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: loud ? ink : scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 )
-              else
-                const Padding(
-                  padding: EdgeInsets.all(AppSpacing.xs),
-                  child: Icon(Icons.lock_outline_rounded, size: 16),
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Semantics(
+                        button: true,
+                        label: '${kind.label} vergrößern',
+                        excludeSemantics: true,
+                        onTap: onOpen,
+                        child: InkWell(
+                          onTap: onOpen,
+                          child: Padding(
+                            padding: const EdgeInsets.all(AppSpacing.xs - 2),
+                            child: Row(
+                              children: [
+                                SizedBox.square(
+                                  dimension: 48,
+                                  child: _Scanning(
+                                    active: reading,
+                                    child: PhotoThumbnail(
+                                      photo: photo,
+                                      cacheWidth: 192,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpacing.xs),
+                                Expanded(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      kind.label,
+                                      style: theme.textTheme.labelLarge,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (!isStored)
+                      IconButton(
+                        onPressed: onRemove,
+                        tooltip: '${kind.label} aus Entwurf entfernen',
+                        icon: const Icon(Icons.close_rounded, size: 20),
+                      ),
+                  ],
                 ),
-            ],
-          ),
-        ],
-      );
-    }
-    return Material(
-      shape: RoundedRectangleBorder(
-        borderRadius: radius,
-        side: BorderSide(color: accent.withValues(alpha: 0.32)),
-      ),
-      color: accent.withValues(alpha: 0.07),
-      child: InkWell(
-        borderRadius: radius,
-        onTap: onAdd,
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.sm),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    kind == PhotoKind.dashboard
-                        ? Icons.speed_rounded
-                        : Icons.receipt_long_rounded,
-                    size: prominent ? 29 : 21,
-                    color: accent,
-                  ),
-                  const Spacer(),
-                  Icon(Icons.add_a_photo_outlined, size: 20, color: accent),
-                ],
-              ),
-              SizedBox(height: prominent ? AppSpacing.md : AppSpacing.xs),
-              Text(kind.label, style: theme.textTheme.titleMedium),
-              if (prominent)
-                Text(
-                  kind == PhotoKind.dashboard
-                      ? 'km und Verbrauch'
-                      : 'Liter und Betrag',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-            ],
-          ),
         ),
       ),
+    );
+  }
+}
+
+/// A light that passes over the photo while its values are being read.
+class _Scanning extends StatefulWidget {
+  const _Scanning({required this.active, required this.child});
+  final bool active;
+  final Widget child;
+
+  @override
+  State<_Scanning> createState() => _ScanningState();
+}
+
+class _ScanningState extends State<_Scanning>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_Scanning oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) _sync();
+  }
+
+  void _sync() {
+    if (widget.active && !AppMotion.reduced(context)) {
+      _controller.repeat(reverse: true);
+    } else {
+      _controller
+        ..stop()
+        ..value = 0.5;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        if (widget.active)
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadii.small),
+            child: ColoredBox(
+              color: Colors.black26,
+              child: AnimatedBuilder(
+                animation: _controller,
+                builder: (context, child) => Align(
+                  alignment: Alignment(
+                    0,
+                    Curves.easeInOut.transform(_controller.value) * 2 - 1,
+                  ),
+                  child: child,
+                ),
+                child: const SizedBox(
+                  height: 3,
+                  width: double.infinity,
+                  child: ColoredBox(color: AppColors.diesel),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -456,11 +612,11 @@ class _SourceSheetState extends State<_SourceSheet> {
         children: [
           Text(
             '${widget.kind.label} hinzufügen',
-            style: theme.textTheme.headlineSmall,
+            style: theme.textTheme.headlineMedium,
           ),
           const SizedBox(height: AppSpacing.xs),
           if (widget.canRead)
-            SwitchListTile.adaptive(
+            SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Werte auslesen'),
               subtitle: Text(

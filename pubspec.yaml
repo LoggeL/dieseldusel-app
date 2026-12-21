@@ -1,7 +1,7 @@
 name: dieseldusel
 description: "DieselDusel - Fahrtenbuch App"
 publish_to: 'none'
-version: 2.0.0+36
+version: 3.0.0+37
 
 environment:
   sdk: ^3.9.0
@@ -32,6 +32,13 @@ dependencies:
   csv: ^6.0.0
   image: ^4.3.0
   crypto: ^3.0.7
+  cryptography: ^2.9.0
+  flutter_secure_storage: ^10.3.4
+  animations: ^2.0.11
+  sqflite_common_ffi_web: '>=1.1.1 <1.1.2'
+  file: ^7.0.1
+  path_provider_platform_interface: ^2.1.2
+  web: ^1.1.1
 
 dev_dependencies:
   sqflite_common_ffi: ^2.4.0
@@ -41,3 +48,17 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/fonts/OFL.txt
+  fonts:
+    - family: FiraCondensed
+      fonts:
+        - asset: assets/fonts/FiraSansExtraCondensed-Bold.ttf
+          weight: 700
+
+# package:sqlite3 läuft nur in Tests und im Browser. Ohne diese Zeile läge
+# eine zweite, ungenutzte SQLite-Bibliothek in der Android-App.
+hooks:
+  user_defines:
+    sqlite3:
+      source: system

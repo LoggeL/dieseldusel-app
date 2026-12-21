@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dieseldusel/models/fuel_log.dart';
+import 'package:dieseldusel/models/logbook.dart';
 import 'package:dieseldusel/models/scan_photo.dart';
 import 'package:dieseldusel/services/image_storage_service.dart';
 import 'package:dieseldusel/widgets/photo_viewer.dart';
+import 'package:dieseldusel/widgets/saved_celebration.dart';
 import 'package:dieseldusel/screens/manual_entry.dart';
 import 'package:dieseldusel/screens/scan.dart';
 import 'package:dieseldusel/services/ai_scanner.dart';
@@ -48,6 +50,25 @@ class _Repository extends FuelLogRepository {
     return 1;
   }
 }
+
+class _FullDisk extends _Repository {
+  @override
+  Future<int> insertWithPhotos(FuelLog log, List<ScanPhoto> photos) async =>
+      throw const FileSystemException('full');
+}
+
+final _book = Logbook([
+  for (var i = 0; i < 6; i++)
+    FuelLog(
+      id: 10 - i,
+      date: '2025-0${7 - i}-04',
+      totalKm: 192123 - i * 800,
+      tripKm: 800,
+      liters: 56,
+      costs: 95.2,
+      euroPerLiter: 1.7,
+    ),
+]);
 
 class _Picker extends ImagePicker {
   int picked = 0;
@@ -101,6 +122,7 @@ void main() {
     WidgetTester tester,
     Widget screen, {
     double scale = 1,
+    bool still = false,
   }) async {
     saved = null;
     tester.view.devicePixelRatio = 1;
@@ -110,9 +132,10 @@ void main() {
       MaterialApp(
         theme: AppTheme.dark,
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(scale)),
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(scale),
+            disableAnimations: still,
+          ),
           child: child!,
         ),
         home: Scaffold(
@@ -171,8 +194,14 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await start(tester, const ScanScreen(), scale: 2);
     expect(find.text('Beleg'), findsOneWidget);
-    expect(find.byType(TextFormField), findsNWidgets(7));
+    expect(find.byType(TextFormField), findsNWidgets(5));
     expect(find.text('Noch offen'), findsOneWidget);
+    // On-board computer and note wait behind one tap.
+    await tester.ensureVisible(find.textContaining('Mehr angeben'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Mehr angeben'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextFormField), findsNWidgets(7));
     expect(tester.takeException(), isNull);
   });
 
@@ -523,5 +552,189 @@ void main() {
       (await SharedPreferences.getInstance()).getBool('save_scan_images'),
       isNull,
     );
+  });
+
+  String typed(WidgetTester tester, int index) => tester
+      .widget<TextFormField>(find.byType(TextFormField).at(index))
+      .controller!
+      .text;
+
+  testWidgets('the missing half of the trip is offered, never forced', (
+    tester,
+  ) async {
+    await start(tester, ScanScreen(book: _book));
+    expect(find.textContaining('Zuletzt 192.123 km'), findsOneWidget);
+    await enter(tester, ['192959']);
+    expect(typed(tester, 1), isEmpty);
+    await tester.tap(find.text('836 km seit letztem Stopp übernehmen'));
+    await tester.pumpAndSettle();
+    expect(typed(tester, 1), '836');
+    expect(find.textContaining('übernehmen'), findsNothing);
+
+    await enter(tester, ['']);
+    await tester.tap(find.text('Kilometerstand 192.959 übernehmen'));
+    await tester.pumpAndSettle();
+    expect(typed(tester, 0), '192959');
+    await enter(tester, ['192960']);
+    expect(typed(tester, 1), '836');
+  });
+
+  testWidgets('doubts stay hints: an unusual entry can still be saved', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    await start(tester, ScanScreen(book: _book, repository: repository));
+    await enter(tester, ['100000', '90', '48,5', '20', '1,7']);
+    // Leaving the last field reveals the hints.
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('standen schon 192.123 km'), findsOneWidget);
+    expect(find.textContaining('ungewöhnlich viel'), findsOneWidget);
+    expect(find.textContaining('Stimmt der Betrag?'), findsOneWidget);
+    await tester.tap(find.text('Tankstopp speichern'));
+    await tester.pumpAndSettle();
+    expect(saved, isTrue);
+    expect(repository.written.single.totalKm, 100000);
+  });
+
+  testWidgets('next skips the calculated price and puts the keyboard away', (
+    tester,
+  ) async {
+    await start(tester, const ScanScreen());
+    await tester.tap(find.byType(TextFormField).first);
+    await tester.pumpAndSettle();
+    for (final value in ['192959', '836', '48,5', '82,45']) {
+      tester.testTextInput.enterText(value);
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pumpAndSettle();
+    }
+    expect(
+      [for (var i = 0; i < 5; i++) typed(tester, i)],
+      ['192959', '836', '48,5', '82,45', '1,7'],
+    );
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('an open keyboard leaves the field and saving in view', (
+    tester,
+  ) async {
+    await start(tester, ScanScreen(book: _book));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    for (var i = 0; i < 5; i++) {
+      final field = find.byType(TextFormField).at(i);
+      await tester.showKeyboard(field);
+      await tester.pumpAndSettle();
+      final save = tester.getRect(find.byType(FilledButton));
+      expect(save.bottom, lessThanOrEqualTo(800 - 320));
+      expect(tester.getRect(field).bottom, lessThanOrEqualTo(save.top));
+      expect(tester.getRect(field).top, greaterThanOrEqualTo(64));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a hidden invalid reading opens its section on save', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    await start(tester, ManualEntryScreen(repository: repository));
+    await enter(tester, ['192959', '836', '48,5', '82,45']);
+    Future<void> toggle() async {
+      await tester.ensureVisible(find.textContaining('Mehr angeben'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Mehr angeben'));
+      await tester.pumpAndSettle();
+    }
+
+    await toggle();
+    await tester.enterText(find.byType(TextFormField).at(5), '0');
+    await toggle();
+    expect(find.byType(TextFormField), findsNWidgets(5));
+    await tester.tap(find.text('Tankstopp speichern'));
+    await tester.pumpAndSettle();
+    expect(find.text('Größer als 0'), findsOneWidget);
+    expect(repository.written, isEmpty);
+    expect(saved, isNull);
+  });
+
+  testWidgets('a scanned computer reading is shown right away', (tester) async {
+    await start(
+      tester,
+      ScanScreen(
+        scanner: _Scanner(),
+        picker: _Picker(),
+        repository: _Repository(),
+      ),
+    );
+    await add(tester, 'Cockpit');
+    expect(find.text('7,25'), findsOneWidget);
+  });
+
+  testWidgets('the celebration follows the write, and a tap skips it', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    await start(tester, ScanScreen(book: _book, repository: repository));
+    await enter(tester, ['192923', '800', '48', '81,60']);
+    await tester.tap(find.text('Tankstopp speichern'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(repository.written, hasLength(1));
+    expect(find.text('1,0 unter deinem Schnitt'), findsWidgets);
+    expect(find.text('Sparsamste Fahrt bisher'), findsOneWidget);
+    expect(saved, isNull);
+    await tester.tap(find.byType(SavedCelebration));
+    await tester.pump();
+    expect(saved, isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byType(ScanScreen), findsNothing);
+    expect(find.text('Öffnen'), findsOneWidget);
+  });
+
+  testWidgets('system back during the celebration still reports the save', (
+    tester,
+  ) async {
+    await start(tester, ScanScreen(repository: _Repository()));
+    await enter(tester, ['192923', '800', '48', '81,60']);
+    await tester.tap(find.text('Tankstopp speichern'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(saved, isTrue);
+    expect(find.text('Öffnen'), findsOneWidget);
+  });
+
+  testWidgets('reduced motion shows a still confirmation and returns', (
+    tester,
+  ) async {
+    await start(
+      tester,
+      ScanScreen(book: _book, repository: _Repository()),
+      still: true,
+    );
+    await enter(tester, ['192923', '800', '64', '108,80']);
+    await tester.tap(find.text('Tankstopp speichern'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('8,0'), findsWidgets);
+    expect(find.text('Durstigste Fahrt bisher'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(saved, isTrue);
+  });
+
+  testWidgets('a failed write stays in the form without a celebration', (
+    tester,
+  ) async {
+    await start(tester, ScanScreen(repository: _FullDisk()));
+    await enter(tester, ['192923', '800', '48', '81,60']);
+    await tester.tap(find.text('Tankstopp speichern'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(SavedCelebration), findsNothing);
+    expect(find.textContaining('Speichern fehlgeschlagen'), findsOneWidget);
+    expect(typed(tester, 0), '192923');
+    expect(saved, isNull);
+    await tester.pumpAndSettle();
   });
 }

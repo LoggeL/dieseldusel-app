@@ -1,27 +1,54 @@
 # DieselDusel
 
-DieselDusel ist ein lokales Android-Fahrtenbuch für Tankstopps. In der Übersicht lässt sich zwischen Verbrauch, Literpreis und Kosten pro 100 km wechseln. Der Verlauf kombiniert Textsuche, Jahr, Einträge mit Fotos und unvollständige Einträge. Die Statistik bietet Gesamt-, Monats- und Jahreswerte.
+DieselDusel ist ein Android-Fahrtenbuch für Tankstopps. Das **Cockpit** zeigt die letzte Füllung als Tankanzeige im Vergleich zum eigenen Schnitt, der **Verlauf** ordnet alle Stopps nach Monaten, die **Statistik** vergleicht Zeiträume und nennt Bestwerte. Der Knopf in der Mitte öffnet die Erfassung, per Foto oder von Hand.
 
-## Bestehendes Fahrtenbuch behalten
+## Umzug aus älteren Versionen
 
-Bei einem Update bleiben die Android-App-ID `de.logge.dieseldusel`, die Datei `dieseldusel.db` und das SQLite-Schema v4 gleich. Die App öffnet den Bestand direkt. Ältere Datenbanken erhalten bei Bedarf die Bordcomputer-Spalte und den Datumsindex. Die IDs und damit die Zuordnung der gespeicherten Fotos bleiben erhalten.
+Bei einem Update bleiben App-ID `de.logge.dieseldusel`, Datenbankdatei `dieseldusel.db`, SQLite-Schema v4, Eintrags-IDs, Fotos und Einstellungen gleich. Beim ersten Start von Version 3 liest `LegacyMigration` alle Zeilen, legt die geprüfte Kopie `dieseldusel_vor_v3.db` daneben ab, öffnet das Fahrtenbuch und vergleicht Zeile für Zeile. Danach zeigt die App, wie viele Tankstopps und Fotos übernommen wurden. Datenbanken der Versionen 1 bis 3 erhalten dabei die fehlende Bordcomputer-Spalte und den Datumsindex.
 
-Für ein Update der Hauptversion muss die APK zum bisherigen Signaturschlüssel passen. Die bisherige App installiert lassen. Ein erneuter Import ist beim Update nicht nötig. Vor einem Gerätewechsel ein ZIP-Backup erstellen und es außerhalb des alten Geräts sichern. Eine Deinstallation entfernt die privaten App-Daten samt Fotos.
+Für ein Update muss die APK mit dem bisherigen Schlüssel signiert sein. Die alte App nicht deinstallieren, das würde die Daten entfernen.
 
-Die **DieselDusel Vorschau** hat die eigene App-ID `de.logge.dieseldusel.preview`. Sie startet bei der ersten Installation mit einem eigenen, leeren Fahrtenbuch. Änderungen werden nicht automatisch in die Hauptversion übertragen. Die Vorschau sucht nicht nach Updates der Hauptversion.
+Auf einem neuen Handy lässt sich ein Fahrtenbuch im leeren Cockpit über **Aus Datei übernehmen** (ZIP, CSV, Excel, JSON) oder **Vom Server wiederherstellen** zurückholen.
+
+Die **DieselDusel Vorschau** hat die eigene App-ID `de.logge.dieseldusel.preview` und ein eigenes, leeres Fahrtenbuch. Sie sucht nicht nach Updates.
+
+## Remote-Backup
+
+Unter **Mehr → Remote-Backup** verbindet sich die App mit einem WebDAV-Speicher, zum Beispiel Nextcloud, Hetzner Storage Box, Synology oder Koofr. Nach jeder Änderung lädt sie einen verschlüsselten Stand hoch. Schlägt das fehl, holt sie es bei der nächsten Änderung oder beim nächsten Start nach. Eine Sicherung bei geschlossener App gibt es nicht.
+
+- **Verschlüsselung:** Alle Inhalte werden auf dem Handy mit AES-256-GCM verschlüsselt. Der Schlüssel entsteht per Argon2id aus dem Backup-Passwort. Der Server sieht nur Dateigrößen, Zeitpunkte und zufällig wirkende Namen. Das Backup-Passwort wird nicht gespeichert und lässt sich nicht zurücksetzen.
+- **Ablage:** `DieselDusel/vault.json` enthält die Schlüsselparameter, `blobs/` jedes Foto einmal, `snapshots/` die Stände. Die 20 neuesten Stände und der letzte jedes Monats bleiben erhalten. Fotos werden auf dem Server nie automatisch gelöscht, weil ältere Stände sie brauchen können.
+- **Wiederherstellen:** Jeder Stand lässt sich vorab ansehen. Eingespielt werden nur fehlende Einträge und Fotos, Vorhandenes bleibt unverändert.
+- **Zugang:** Nur HTTPS. HTTP ist ausschließlich im privaten Netz erlaubt und wird angezeigt. Server-Passwort und Schlüssel liegen im verschlüsselten Speicher des Geräts. Weiterleitungen werden abgelehnt, damit die Zugangsdaten nicht an fremde Server gehen.
+- Ein leeres Fahrtenbuch wird nie automatisch gesichert.
+
+### Web-App und eigener Server mit Dokploy
+
+`server/` enthält einen Container für beides: DieselDusel im Browser unter `/` und das Backup-Ziel (WebDAV) unter `/backup`.
+
+1. In Dokploy einen Dienst vom Typ **Compose** mit diesem Repository anlegen, Compose-Pfad `server/docker-compose.yml`.
+2. Für das Backup unter **Environment** `BACKUP_USER` und `BACKUP_PASSWORD` setzen. Ohne beide läuft nur die Web-App: ohne Anmeldung, gespeichert wird im Browser. Ein langes zufälliges Passwort liefert `openssl rand -hex 24`.
+3. Unter **Domains** die gewünschte Adresse auf den Dienst `dieseldusel`, Port `8080`, mit HTTPS legen und deployen.
+4. In der Handy-App **Mehr → Remote-Backup → Anderer WebDAV-Server** wählen und `https://<deine-adresse>/backup`, Benutzer und Passwort eintragen.
+5. Die Adresse im Browser öffnen, **Vom Server wiederherstellen** wählen und dieselben Zugangsdaten und das Backup-Passwort eingeben.
+
+Der Server sieht nur verschlüsselte Dateien. Wer das Volume `backups` löscht, löscht alle Stände.
+
+Die Web-App hält ihr eigenes Fahrtenbuch im Browser (SQLite und Fotos in IndexedDB) und sichert jede Änderung in denselben Tresor. Handy und Browser gleichen sich nicht von selbst ab: Neue Einträge des anderen Geräts kommen über **Remote-Backup → Gesicherte Stände → Ansehen** dazu. Das Einspielen ergänzt nur Fehlendes, geänderte oder gelöschte Einträge überträgt es nicht. Wer die Browserdaten löscht, holt das Fahrtenbuch vom Server zurück. Zugangsdaten liegen im Browser weniger geschützt als auf dem Handy, deshalb nur auf eigenen Geräten verbinden.
 
 ## Fotos und ZIP-Backup
 
-1. **Scannen** öffnet das Formular mit Cockpit und Beleg. Für jedes Foto Kamera oder Galerie auswählen. Mit **Neue Fotos lokal behalten** werden die ausgewählten Dateien beim Speichern des Tankstopps in das private App-Verzeichnis kopiert. Ohne gespeicherte Präferenz ist diese Option aktiv. Eine frühere Wahl bleibt erhalten. Der Standard lässt sich unter **Mehr → Scan-Fotos behalten** ändern.
+1. Der mittlere Knopf öffnet die Erfassung mit Cockpit und Beleg. Für jedes Foto Kamera oder Galerie auswählen. Mit **Neue Fotos lokal behalten** werden die ausgewählten Dateien beim Speichern des Tankstopps in das private App-Verzeichnis kopiert. Ohne gespeicherte Präferenz ist diese Option aktiv. Eine frühere Wahl bleibt erhalten. Der Standard lässt sich unter **Mehr → Scan-Fotos behalten** ändern.
+   Neue Fotos werden vorher optimiert: aufrecht gedreht, auf höchstens 2048 Pixel Kantenlänge verkleinert und als JPEG gespeichert, ohne Standort und Kameradaten. Fotos, die schon klein genug sind, bleiben unverändert, ebenso bereits gespeicherte und wiederhergestellte.
 2. Unter **Verlauf → Mit Fotos** öffnet ein Tipp aufs Vorschaubild die Galerie. Wischen wechselt das Bild, Doppeltippen vergrößert es. Über den Stift im Tankstopp kannst du fehlende Fotos ergänzen. Ein bereits gespeichertes Bild bleibt dabei erhalten, auch das einzelne Scan-Foto aus älteren Versionen.
-3. **Mehr → ZIP-Backup erstellen** öffnet die Android-Dateiauswahl. Einen privaten Speicherort wählen. Das unverschlüsselte ZIP enthält das Fahrtenbuch und alle zugeordneten Originalfotos samt etwaiger Metadaten. API-Key, Profil und Einstellungen bleiben auf dem Gerät. Die App merkt sich den Zeitpunkt des letzten erfolgreichen Exports.
-4. **Mehr → Backup einspielen** prüft die Sicherung und zeigt fehlende Einträge, neue Fotos sowie Konflikte. Erst nach Bestätigung ergänzt die App die Daten. Fotos lassen sich auch nach einem CSV-Import an vorhandene Tankstopps anfügen. Abweichende Bilder derselben Art werden gemeldet und übersprungen.
+3. **Mehr → Dateien → ZIP-Backup erstellen** öffnet die Android-Dateiauswahl. Einen privaten Speicherort wählen. Das unverschlüsselte ZIP enthält das Fahrtenbuch und alle zugeordneten Fotos samt etwaiger Metadaten. API-Key, Profil und Einstellungen bleiben auf dem Gerät. Die App merkt sich den Zeitpunkt des letzten erfolgreichen Exports.
+4. **Mehr → Dateien → Backup einspielen** prüft die Sicherung und zeigt fehlende Einträge, neue Fotos sowie Konflikte. Erst nach Bestätigung ergänzt die App die Daten. Fotos lassen sich auch nach einem CSV-Import an vorhandene Tankstopps anfügen. Abweichende Bilder derselben Art werden gemeldet und übersprungen.
 
 ZIP v1 enthält `manifest.json`, `manifest.sha256` und die Fotos unter `photos/<id>/`. Die App prüft die Dateinamen, Größen und Prüfsummen. Das Format unterstützt unkomprimierte ZIPs unter 4 GiB mit einem Manifest bis 16 MiB. Für den Export oder das Einspielen wird temporär zusätzlicher Gerätespeicher benötigt. Für die Wiederherstellung das von DieselDusel erzeugte ZIP unverändert verwenden.
 
 ## Tabellen und JSON
 
-- Unter **Mehr → Daten importieren** zeigt die App vor dem Schreiben an, wie viele Zeilen neu, vorhanden oder ungültig sind. Abbrechen verändert nichts.
+- Unter **Mehr → Dateien → Daten importieren** zeigt die App vor dem Schreiben an, wie viele Zeilen neu, vorhanden oder ungültig sind. Abbrechen verändert nichts.
 - CSV und TXT in UTF-8, XLS, XLSX und DieselDusel-JSON werden unterstützt. Dezimalpunkt und Dezimalkomma werden beim Import verstanden. Die Spalte `Verbrauch` der [alten Vorlage](assets/vorlage_fahrtenbuch.csv) enthält den berechneten Wert. Für einen abgelesenen Wert heißt die Spalte `Verbrauch Bordcomputer`.
 - Der Abgleich vergleicht alle acht Fahrtenbuchfelder und die Anzahl gleicher Zeilen. Steht ein Eintrag zweimal in der Datei und einmal im Fahrtenbuch, ergänzt die App genau eine Kopie. Gleicher Tag und Kilometerstand mit abweichenden Angaben werden in der Vorschau gemeldet und als separate Einträge behandelt.
 - Der Import gleicht den Bestand in einer SQLite-Transaktion erneut ab und ergänzt nur fehlende Zeilen. Bei einem Schreibfehler wird der gesamte Import zurückgerollt. Vorhandene Datensätze und Fotos bleiben unverändert.
@@ -49,6 +76,7 @@ Benötigt werden Flutter 3.41 oder neuer, Android SDK 36 und Android NDK `28.2.1
 flutter pub get
 flutter analyze
 flutter test
+flutter run -d chrome
 flutter build apk --debug --target-platform android-arm64
 ```
 
@@ -62,6 +90,6 @@ Die Vorschau liegt unter `build/app/outputs/flutter-apk/app-arm64-v8a-profile.ap
 
 ## Code und Tests
 
-`MainShell` aktualisiert alle Ansichten mit einem gemeinsamen `Logbook`. `FuelLogRepository` koordiniert SQLite und Scan-Fotos. `ImportService` liest die Dateien, `ImportPlan` ermittelt die fehlenden Einträge. `FullBackup` erstellt und prüft das Fotoarchiv, `BackupExport` übernimmt die Übergabe an Android. `FuelEntry` und `ScanSession` kapseln Eingaberegeln und die Übernahme der Scanergebnisse.
+`MainShell` aktualisiert alle Ansichten mit einem gemeinsamen `Logbook`. `LiquidTank` zeichnet die Flüssigkeit, `lib/widgets/motion.dart` enthält die Übergänge, beide beachten „Animationen entfernen“. `RemoteBackupService` verwaltet die verschlüsselten Sicherungen und nutzt zum Einspielen denselben geprüften Weg wie das ZIP. `FuelLogRepository` koordiniert SQLite und Scan-Fotos. `ImportService` liest die Dateien, `ImportPlan` ermittelt die fehlenden Einträge. `FullBackup` erstellt und prüft das Fotoarchiv, `BackupExport` übernimmt die Übergabe an Android. `FuelEntry` und `ScanSession` kapseln Eingaberegeln und die Übernahme der Scanergebnisse.
 
 Die Tests verwenden synthetische Einträge und getrennte Testdatenbanken. Sie prüfen unter anderem das Öffnen der Datenbankversionen 1 bis 4, parallele Importe, Rollback, CSV-, JSON- und ZIP-Rundläufe, Feldgenauigkeit, die Fotozuordnung und das Layout auf kleinen Displays. Tests des KI-Scans simulieren die Antworten des Anbieters.

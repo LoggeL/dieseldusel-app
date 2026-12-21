@@ -1,7 +1,9 @@
 import 'package:dieseldusel/models/fuel_entry.dart';
 import 'package:dieseldusel/models/fuel_log.dart';
+import 'package:dieseldusel/models/logbook.dart';
 import 'package:dieseldusel/models/scan_photo.dart';
 import 'package:dieseldusel/models/scan_session.dart';
+import 'package:dieseldusel/widgets/saved_celebration.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 FuelLog _stored() => FuelLog(
@@ -197,5 +199,166 @@ void main() {
     expect(session.toSave, isEmpty);
     session.detach(PhotoKind.receipt);
     expect(session.photos, [older, dash]);
+  });
+
+  FuelLog stop(
+    String date,
+    int km, {
+    int id = 1,
+    double trip = 800,
+    double liters = 56,
+  }) => FuelLog(
+    id: id,
+    date: date,
+    totalKm: km,
+    tripKm: trip,
+    liters: liters,
+    costs: 90,
+    euroPerLiter: 1.6,
+  );
+  FuelEntry draft(
+    DateTime date, {
+    String km = '',
+    String trip = '',
+    String liters = '',
+  }) => FuelEntry()
+    ..pickDate(date)
+    ..change(EntryField.odometer, km)
+    ..change(EntryField.trip, trip)
+    ..change(EntryField.liters, liters);
+
+  group('history', () {
+    final history = EntryHistory([
+      stop('2025-06-01', 0, id: 6),
+      stop('2025-05-20', 5000, id: 5),
+      stop('2025-05-20', 5600, id: 4),
+      stop('kaputt', 99999, id: 3),
+      stop('2025-04-01', 4200, id: 2, liters: 61),
+    ]);
+
+    test('the last stop ignores zero readings and unreadable dates', () {
+      expect(history.lastStop()!.totalKm, 5600);
+      expect(history.lastStop(DateTime(2025, 5, 20, 18))!.totalKm, 5600);
+      expect(history.lastStop(DateTime(2025, 5, 19))!.totalKm, 4200);
+      expect(history.lastStop(DateTime(2020)), isNull);
+      expect(history.fullTank, 61);
+    });
+
+    test('an unknown book is not an empty one', () {
+      expect(EntryHistory.of(null), isNull);
+      expect(EntryHistory.of(Logbook.loading()), isNull);
+      expect(EntryHistory.of(Logbook.failed()), isNull);
+      final empty = EntryHistory.of(Logbook(const []))!;
+      expect(empty.fullTank, EntryHistory.fallbackTank);
+      expect(empty.average, isNull);
+      expect(empty.lastStop(), isNull);
+    });
+
+    test('distances are suggested only for an empty, plausible field', () {
+      final day = DateTime(2025, 6, 10);
+      expect(history.suggestedTrip(draft(day, km: '6436')), 836);
+      expect(history.suggestedTrip(draft(day, km: '6436', trip: '1')), isNull);
+      expect(history.suggestedTrip(draft(day, km: '5600')), isNull);
+      expect(history.suggestedTrip(draft(day, km: '56000')), isNull);
+      expect(history.suggestedOdometer(draft(day, trip: '836,4')), 6436);
+      expect(
+        history.suggestedOdometer(draft(day, km: '1', trip: '836')),
+        isNull,
+      );
+    });
+
+    test('only an older stop can contradict the odometer', () {
+      expect(
+        history
+            .higherEarlierStop(draft(DateTime(2025, 6, 10), km: '5599'))!
+            .totalKm,
+        5600,
+      );
+      expect(
+        history.higherEarlierStop(draft(DateTime(2025, 5, 20), km: '5599')),
+        isNull,
+      );
+      expect(
+        history.higherEarlierStop(draft(DateTime(2025, 3, 1), km: '10')),
+        isNull,
+      );
+    });
+
+    test('an edited row is never compared with itself', () {
+      final log = stop('2025-05-20', 5600, id: 4);
+      final others = EntryHistory([
+        log,
+        stop('2025-04-01', 4200, id: 2),
+      ], exceptId: 4);
+      expect(others.lastStop()!.totalKm, 4200);
+      expect(others.higherEarlierStop(FuelEntry(log)), isNull);
+    });
+
+    test('outliers follow the own range once five stops are known', () {
+      final day = DateTime(2025, 6, 10);
+      ConsumptionOutlier? check(EntryHistory history, String liters) =>
+          history.outlier(draft(day, trip: '100', liters: liters));
+      final few = EntryHistory(const []);
+      expect(check(few, '14'), isNull);
+      expect(check(few, '31'), ConsumptionOutlier.high);
+      expect(check(few, '1'), ConsumptionOutlier.low);
+      final own = EntryHistory([
+        for (var i = 1; i < 7; i++) stop('2025-0$i-01', i * 800, id: i),
+      ]);
+      expect(check(own, '7,8'), isNull);
+      expect(check(own, '14'), ConsumptionOutlier.high);
+      expect(check(own, '4'), ConsumptionOutlier.low);
+    });
+  });
+
+  test('an amount is doubted only when all three values were entered', () {
+    final entry = FuelEntry()
+      ..change(EntryField.odometer, '9000')
+      ..change(EntryField.trip, '500')
+      ..change(EntryField.liters, '40')
+      ..change(EntryField.costs, '80');
+    expect(entry.contradictingCosts, isNull);
+    entry.change(EntryField.price, '1,999');
+    expect(entry.contradictingCosts, isNull);
+    entry.change(EntryField.price, '1,5');
+    expect(entry.contradictingCosts, 60);
+    expect(entry.toLog().costs, 80);
+  });
+
+  group('verdict', () {
+    // 7,0 in every month from January to May, one frugal stop in January.
+    final history = EntryHistory([
+      stop('2025-01-05', 1000, liters: 48),
+      for (var i = 2; i < 6; i++) stop('2025-0$i-05', i * 1000),
+    ]);
+    String? record(EntryHistory history, String date, double liters) {
+      final log = stop(date, 9000, liters: liters);
+      return describeRecord(history.verdict(log)!, date: DateTime.parse(date));
+    }
+
+    test('names the last stop that was at least as good or as bad', () {
+      expect(record(history, '2025-06-05', 50), 'Sparsamste Fahrt seit Januar');
+      expect(
+        record(history, '2026-06-05', 50),
+        'Sparsamste Fahrt seit Januar 2025',
+      );
+      expect(record(history, '2025-06-05', 40), 'Sparsamste Fahrt bisher');
+      expect(record(history, '2025-06-05', 64), 'Durstigste Fahrt bisher');
+    });
+
+    test('stays silent without a real record', () {
+      expect(record(history, '2025-06-05', 55), isNot(contains('Durstigste')));
+      expect(record(history, '2025-06-05', 56), isNull);
+      expect(record(history, '2025-02-06', 40), isNull);
+    });
+
+    test('compares honestly and knows a first stop', () {
+      expect(describeDifference(-0.42), '0,4 unter deinem Schnitt');
+      expect(describeDifference(1.13), '1,1 über deinem Schnitt');
+      expect(describeDifference(0.04), 'Genau dein Schnitt');
+      final first = EntryHistory(const []);
+      expect(record(first, '2025-06-05', 50), 'Dein erster Tankstopp');
+      expect(first.verdict(stop('2025-06-05', 9000))!.difference, isNull);
+    });
   });
 }

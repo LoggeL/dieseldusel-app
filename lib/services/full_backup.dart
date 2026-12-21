@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
@@ -10,6 +9,7 @@ import 'package:sqflite/sqflite.dart';
 import '../models/fuel_log.dart';
 import '../models/import_plan.dart';
 import '../models/scan_photo.dart';
+import '../platform/platform.dart';
 import 'fuel_log_repository.dart';
 
 class BackupSummary {
@@ -58,6 +58,25 @@ class FullBackup {
       rethrow;
     }
   }
+
+  /// Consistent rows and photo files for backups that must not hold the
+  /// database during a long upload. Entries are checked like in [create].
+  Future<({List<FuelLog> logs, Map<int, List<ScanPhoto>> photos})>
+  read() async {
+    final db = await repository.databaseService.database;
+    return db.transaction((transaction) async {
+      final logs = await _logs(transaction);
+      logs.forEach(_validateEntry);
+      return (logs: logs, photos: await repository.imageStorageService.index());
+    });
+  }
+
+  /// Writes a v1 ZIP from entries that are not in the local database.
+  static Future<BackupSummary> write(
+    File target,
+    List<FuelLog> logs,
+    Map<int, List<ScanPhoto>> photos,
+  ) => _encode(target.path, logs, photos);
 
   Future<FullBackupPlan> preview(File file) => _import(file, restore: false);
 
@@ -165,10 +184,10 @@ Future<BackupSummary> _encode(
   String path,
   List<FuelLog> logs,
   Map<int, List<ScanPhoto>> images,
-) => Isolate.run(() => _writeArchive(path, logs, images));
+) => inBackground(() => _writeArchive(path, logs, images));
 
 Future<_Backup> _decode(String path, String? stagingPath) =>
-    Isolate.run(() => _readArchive(path, stagingPath));
+    inBackground(() => _readArchive(path, stagingPath));
 
 String _photoName(int id, PhotoKind kind) => 'photos/$id/${kind.name}.jpg';
 
@@ -181,7 +200,7 @@ Future<BackupSummary> _writeArchive(
   List<FuelLog> logs,
   Map<int, List<ScanPhoto>> images,
 ) async {
-  final output = OutputFileStream(path);
+  final output = OutputFileStream(path, bufferSize: fileBuffer);
   final zip = ZipEncoder()..startEncode(output);
   final entries = <Map<String, dynamic>>[];
   var imageCount = 0;
@@ -190,33 +209,35 @@ Future<BackupSummary> _writeArchive(
       _validateEntry(log);
       final photos = <Map<String, Object>>[];
       for (final photo in images[log.id] ?? const <ScanPhoto>[]) {
-        final name = _photoName(log.id!, photo.kind);
-        final source = InputFileStream(photo.path);
-        try {
-          final size = source.length;
-          _check(size > 0, 'Ein Scan-Foto ist leer.');
-          // v1 uses a single standard ZIP directory (no ZIP64).
-          _check(
-            ++imageCount + 2 < 0xffff && output.length + size < _maxZipBytes,
-            'Die Sicherung überschreitet die ZIP-Größenbegrenzung.',
-          );
-          final digest = await _digest(source);
-          source.reset();
-          zip.addFile(
-            ArchiveFile.stream(name, size, source)
-              ..compress = false
-              ..crc32 = digest.crc,
-            autoClose: false,
-          );
-          photos.add({
-            'kind': photo.kind.name,
-            'file': name,
-            'size': size,
-            'sha256': digest.hash,
-          });
-        } finally {
-          source.closeSync();
-        }
+        await withFile(photo.path, () async {
+          final name = _photoName(log.id!, photo.kind);
+          final source = InputFileStream(photo.path);
+          try {
+            final size = source.length;
+            _check(size > 0, 'Ein Scan-Foto ist leer.');
+            // v1 uses a single standard ZIP directory (no ZIP64).
+            _check(
+              ++imageCount + 2 < 0xffff && output.length + size < _maxZipBytes,
+              'Die Sicherung überschreitet die ZIP-Größenbegrenzung.',
+            );
+            final digest = await _digest(source);
+            source.reset();
+            zip.addFile(
+              ArchiveFile.stream(name, size, source)
+                ..compress = false
+                ..crc32 = digest.crc,
+              autoClose: false,
+            );
+            photos.add({
+              'kind': photo.kind.name,
+              'file': name,
+              'size': size,
+              'sha256': digest.hash,
+            });
+          } finally {
+            source.closeSync();
+          }
+        });
       }
       entries.add({...log.toBackupMap(), 'photos': photos});
     }

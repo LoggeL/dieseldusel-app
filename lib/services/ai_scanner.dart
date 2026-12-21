@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:image/image.dart' as image;
+
+import '../platform/platform.dart';
 
 class AiScanner {
   static const defaultModel = 'google/gemini-3-flash-preview';
@@ -66,7 +67,7 @@ class AiScanner {
     }
 
     final sourceBytes = await imageFile.readAsBytes();
-    final compressed = await Isolate.run(
+    final compressed = await inBackground(
       () => _resizeAndCompressImage(sourceBytes),
     );
     if (compressed.length > maxUploadBytes) {

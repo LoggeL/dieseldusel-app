@@ -1,0 +1,47 @@
+# DieselDusel im Browser und das Backup-Ziel für alle Geräte.
+#   /        Web-App
+#   /backup  WebDAV für die verschlüsselten Backups
+# Verschlüsselt wird auf dem Gerät. Der Server kennt das Backup-Passwort nicht.
+#
+# In Dokploy als Compose-Dienst anlegen. Die Web-App braucht keine Anmeldung und
+# speichert im Browser. Für das Backup zusätzlich unter Environment setzen:
+#   BACKUP_USER=...
+#   BACKUP_PASSWORD=...   (lang und zufällig, z. B. openssl rand -hex 24)
+services:
+  dieseldusel:
+    image: dieseldusel-web:latest
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    environment:
+      BACKUP_USER: ${BACKUP_USER:-}
+      BACKUP_PASSWORD: ${BACKUP_PASSWORD:-}
+    volumes:
+      - backups:/data
+    expose:
+      - '8080'
+    read_only: true
+    tmpfs:
+      - /run/dav:size=4m
+      - /tmp:size=4m
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://127.0.0.1:8080/']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  # Hier liegen die Backups. Umbenennen legt ein neues, leeres Volume an.
+  backups:

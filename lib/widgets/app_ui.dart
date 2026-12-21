@@ -93,9 +93,7 @@ class LogbookPage extends StatelessWidget {
                       ),
                       sliver: list,
                     ),
-                  const SliverToBoxAdapter(
-                    child: SizedBox(height: AppSpacing.xxl),
-                  ),
+                  const SliverToBoxAdapter(child: NavigationClearance()),
                 ],
               ),
             ),
@@ -104,6 +102,16 @@ class LogbookPage extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Keeps the last row reachable above the floating navigation bar. The shell
+/// extends its body behind the bar and reports the height as bottom padding.
+class NavigationClearance extends StatelessWidget {
+  const NavigationClearance({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      SizedBox(height: MediaQuery.paddingOf(context).bottom + AppSpacing.xxl);
 }
 
 class LogbookError extends StatelessWidget {
@@ -193,7 +201,7 @@ class SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
           child: Column(
@@ -243,7 +251,7 @@ class AppSurfaceCard extends StatelessWidget {
     final decoration = BoxDecoration(
       color: color ?? scheme.surfaceContainer,
       borderRadius: radius,
-      border: Border.all(color: borderColor ?? scheme.outlineVariant),
+      border: borderColor == null ? null : Border.all(color: borderColor!),
     );
     final content = Container(
       padding: padding,

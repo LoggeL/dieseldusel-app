@@ -14,7 +14,7 @@ import 'package:dieseldusel/widgets/import_preview.dart';
 import 'package:dieseldusel/widgets/restore_preview.dart';
 import 'package:dieseldusel/services/full_backup.dart';
 import 'package:dieseldusel/screens/scan_settings.dart';
-import 'package:dieseldusel/screens/scan.dart';
+import 'package:dieseldusel/screens/manual_entry.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -127,7 +127,7 @@ void main() {
       await start(tester, MainShell(repository: repository));
       repository.reads.single.complete([]);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Scannen'));
+      await tester.tap(find.byTooltip('Tankstopp erfassen'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Einstellungen öffnen'));
       await tester.tap(find.text('Einstellungen öffnen'));
@@ -143,11 +143,12 @@ void main() {
       expect(find.byType(ScanSettings), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.byType(ScanScreen), findsOneWidget);
+      expect(find.byType(ManualEntryScreen), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Daten & Backup öffnen'));
-      await tester.tap(find.text('Daten & Backup öffnen'));
+      await tester.ensureVisible(find.text('Aus Datei übernehmen'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Aus Datei übernehmen'));
       await tester.pumpAndSettle();
       expect(find.text('Daten importieren').hitTestable(), findsOneWidget);
       expect(repository.reads, hasLength(1));
@@ -228,7 +229,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.tune_outlined));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Alle Fahrten löschen'));
+    await tester.scrollUntilVisible(
+      find.text('Alle Fahrten löschen'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });

@@ -1,9 +1,11 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../models/fuel_log.dart';
 import '../models/logbook.dart';
@@ -13,6 +15,7 @@ import '../services/full_backup.dart';
 import '../services/import_service.dart';
 import '../services/logbook_backup.dart';
 import '../services/scan_preferences.dart';
+import '../theme/app_theme.dart';
 import 'app_ui.dart';
 import 'import_preview.dart';
 import 'restore_preview.dart';
@@ -124,29 +127,49 @@ class _BackupPanelState extends State<BackupPanel> {
       allowedExtensions: zip
           ? const ['zip']
           : const ['csv', 'txt', 'xls', 'xlsx', 'json'],
-      withData: false,
+      withData: kIsWeb,
     );
     if (selection == null || selection.files.isEmpty) return null;
     try {
       if (!mounted || !widget.isActive) return null;
       final file = selection.files.single;
+      if (kIsWeb) return await _openUpload(file, zip: zip);
       final path = file.path;
-      if (path == null) {
-        throw const FileSystemException('Die Datei lässt sich nicht öffnen.');
-      }
+      if (path == null) throw _unreadable;
       return zip
           ? await _restore(file.name, File(path))
           : await _import(file.name, File(path));
     } finally {
       // Android copies picks into its own cache folder. Never touch the
       // original document, an arbitrary file path, or the image picker.
-      if (Platform.isAndroid) {
+      if (!kIsWeb && Platform.isAndroid) {
         try {
           await FilePicker.clearTemporaryFiles();
         } on Exception {
           // The cache can also be reclaimed by Android.
         }
       }
+    }
+  }
+
+  static const _unreadable = FileSystemException(
+    'Die Datei lässt sich nicht öffnen.',
+  );
+
+  /// A browser hands over bytes instead of a path.
+  Future<_Notice?> _openUpload(PlatformFile upload, {required bool zip}) async {
+    final bytes = upload.bytes;
+    if (bytes == null) throw _unreadable;
+    final cache = await getTemporaryDirectory();
+    final working = await cache.createTemp('dieseldusel_upload_');
+    try {
+      final file = File('${working.path}/import.${upload.extension ?? 'zip'}');
+      await file.writeAsBytes(bytes);
+      return zip
+          ? await _restore(upload.name, file)
+          : await _import(upload.name, file);
+    } finally {
+      await working.delete(recursive: true);
     }
   }
 
@@ -253,7 +276,8 @@ class _BackupPanelState extends State<BackupPanel> {
                   Icons.data_object_rounded,
                   'JSON in Downloads speichern',
                 ),
-                (_Action.share, Icons.ios_share_rounded, 'JSON teilen'),
+                if (!kIsWeb)
+                  (_Action.share, Icons.ios_share_rounded, 'JSON teilen'),
               ])
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -283,67 +307,41 @@ class _BackupPanelState extends State<BackupPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        AppSurfaceCard(
-          color: Color.alphaBlend(
-            scheme.primary.withValues(alpha: .05),
-            scheme.surfaceContainer,
-          ),
-          borderColor: scheme.primary.withValues(alpha: .24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.inventory_2_outlined, color: scheme.primary),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Daten & Backup',
-                      style: theme.textTheme.titleLarge,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                book.hasError
-                    ? 'Fahrtenbuch nicht verfügbar'
-                    : book.isLoading
-                    ? 'Wird geladen'
-                    : book.photoError
-                    ? 'Fotos konnten nicht geladen werden'
-                    : _counts(book.logs.length, book.photoCount),
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: scheme.primary,
-                ),
-              ),
-              const SizedBox(height: 5),
-              Text(
-                last == null
-                    ? 'Noch kein ZIP-Backup erstellt'
-                    : 'Zuletzt gesichert am ${DateFormat('dd.MM.yyyy, HH:mm').format(last)}',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                icon: const Icon(Icons.save_alt_rounded),
-                onPressed: canExport && !book.photoError
-                    ? () => _run(_Action.backup)
-                    : null,
-                label: const Text('ZIP-Backup erstellen'),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                'Enthält Einträge und Originalfotos, keinen API-Key. Wähle einen privaten Speicherort für die unverschlüsselte Datei.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
+        Text(
+          book.hasError
+              ? 'Fahrtenbuch nicht verfügbar'
+              : book.isLoading
+              ? 'Wird geladen'
+              : book.photoError
+              ? 'Fotos konnten nicht geladen werden'
+              : _counts(book.logs.length, book.photoCount),
+          style: theme.textTheme.titleLarge,
+        ),
+        const SizedBox(height: AppSpacing.xxs),
+        Text(
+          last == null
+              ? 'Noch kein ZIP-Backup erstellt'
+              : 'Zuletzt als ZIP gesichert am ${DateFormat('dd.MM.yyyy, HH:mm').format(last)}',
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
           ),
         ),
+        const SizedBox(height: AppSpacing.lg),
+        FilledButton.icon(
+          icon: const Icon(Icons.save_alt_rounded),
+          onPressed: canExport && !book.photoError
+              ? () => _run(_Action.backup)
+              : null,
+          label: const Text('ZIP-Backup erstellen'),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Text(
+          'Das ZIP enthält alle Einträge und Fotos und ist nicht verschlüsselt. Wähle einen privaten Speicherort.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.md),
         if (_busy != null) ...[
           const SizedBox(height: 16),
           const LinearProgressIndicator(),
@@ -386,7 +384,7 @@ class _BackupPanelState extends State<BackupPanel> {
           ),
         ])
           ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+            contentPadding: EdgeInsets.zero,
             title: Text(label),
             subtitle: Text(subtitle),
             leading: Icon(icon),
@@ -400,6 +398,7 @@ class _BackupPanelState extends State<BackupPanel> {
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
             onPressed: _showFormat,
             icon: const Icon(Icons.help_outline_rounded, size: 18),
             label: const Text('Importformat ansehen'),
