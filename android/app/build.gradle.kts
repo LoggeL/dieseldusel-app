@@ -80,6 +80,14 @@ android {
     }
 
     buildTypes {
+        // Keep local profile builds alongside the signed app, with private data of their own.
+        getByName("profile") {
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+            if (project.findProperty("standalonePreview") == "true") {
+                isDebuggable = false
+            }
+        }
         release {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")

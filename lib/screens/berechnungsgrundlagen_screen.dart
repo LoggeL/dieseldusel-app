@@ -20,13 +20,6 @@ class BerechnungsgrundlagenScreen extends StatelessWidget {
             AppSpacing.xxl,
           ),
           children: const [
-            PageIntro(
-              eyebrow: 'Transparent erklärt',
-              title: 'So rechnet DieselDusel',
-              subtitle:
-                  'Welche Werte in deine Auswertungen einfließen und warum gewichtete Mittelwerte genauer sind.',
-            ),
-            SizedBox(height: AppSpacing.xl),
             _CalculationCard(
               number: '01',
               icon: Icons.local_gas_station_rounded,
@@ -34,7 +27,7 @@ class BerechnungsgrundlagenScreen extends StatelessWidget {
               formula: 'Liter ÷ Trip-km × 100',
               example: '58,4 L ÷ 608,8 km × 100 = 9,59 L/100 km',
               description:
-                  'Der Wert beschreibt den tatsächlichen Kraftstoffbedarf seit dem letzten vollständigen Tankvorgang. Für eine verlässliche Berechnung müssen Liter und Tripstrecke größer als null sein.',
+                  'Für den Verbrauch pro 100 km zählt die Strecke seit dem letzten Tanken. Bei Teilfüllungen kann der Wert abweichen.',
             ),
             SizedBox(height: AppSpacing.sm),
             _CalculationCard(
@@ -42,7 +35,7 @@ class BerechnungsgrundlagenScreen extends StatelessWidget {
               icon: Icons.speed_rounded,
               title: 'Bordcomputer',
               description:
-                  'Der am Fahrzeug abgelesene Verbrauch bleibt ein separater Vergleichswert. Abweichungen sind normal, etwa durch Messungenauigkeiten oder Verbraucher, die das Fahrzeug nicht vollständig einbezieht.',
+                  'Zum Vergleich zeigt die App den Verbrauch laut Bordcomputer. In diesen Durchschnitt gehen nur Fahrten mit einem positiven Messwert ein.',
             ),
             SizedBox(height: AppSpacing.sm),
             _CalculationCard(
@@ -51,7 +44,7 @@ class BerechnungsgrundlagenScreen extends StatelessWidget {
               title: 'Gewichteter Durchschnitt',
               formula: 'Summe Liter ÷ Summe Trip-km × 100',
               description:
-                  'DieselDusel mittelt nicht einfach die einzelnen Verbrauchswerte. Lange Fahrten zählen entsprechend stärker als kurze und ergeben so einen belastbaren Gesamt-, Monats- oder Jahreswert.',
+                  'Für den Gesamtwert und für jeden Monat oder jedes Jahr teilt die App die getankte Menge durch die gefahrene Strecke. Längere Fahrten zählen dadurch stärker.',
               callout:
                   'Auch der durchschnittliche Bordcomputerwert wird nach der jeweiligen Tripstrecke gewichtet.',
             ),
@@ -62,13 +55,13 @@ class BerechnungsgrundlagenScreen extends StatelessWidget {
               title: 'Durchschnittspreis',
               formula: 'Summe Kosten ÷ Summe Liter',
               description:
-                  'Der effektive Literpreis ist nach Tankmenge gewichtet. Eine kleine Nachfüllung beeinflusst den Schnitt dadurch weniger als eine volle Tankfüllung.',
+                  'Für den Preis pro Liter reichen Betrag und Tankmenge. Fehlt bei einem älteren Eintrag der Literpreis, zählt die Tankfüllung trotzdem mit.',
             ),
             SizedBox(height: AppSpacing.lg),
             StatusBanner(
-              title: 'Plausible Daten bleiben entscheidend',
+              title: 'Einträge ohne Statistik',
               message:
-                  'Unvollständige oder ungültige Einträge werden aus Statistiken ausgeschlossen. Nach einem Teil-Tankvorgang kann der Realverbrauch trotzdem weniger aussagekräftig sein.',
+                  'Fehlen Strecke, Tankmenge oder Kosten, bleibt der Eintrag im Fahrtenbuch. Mit dem Filter „Ohne Statistik“ kannst du solche Einträge finden und ergänzen.',
               icon: Icons.verified_outlined,
             ),
           ],

@@ -69,7 +69,7 @@ class MainActivity : FlutterActivity() {
         } else {
             export.result.error(
                 "PERMISSION_DENIED",
-                "Ohne Speicherberechtigung kann die CSV nicht in Downloads gespeichert werden.",
+                "Ohne Speicherberechtigung kann die Datei nicht in Downloads gespeichert werden.",
                 null,
             )
         }
@@ -93,7 +93,8 @@ class MainActivity : FlutterActivity() {
             val resolver = contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeFilename)
-                put(MediaStore.Downloads.MIME_TYPE, "text/csv")
+                val mime = if (safeFilename.endsWith(".json")) "application/json" else "text/csv"
+                put(MediaStore.Downloads.MIME_TYPE, mime)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -120,8 +121,16 @@ class MainActivity : FlutterActivity() {
                 throw IOException("Der Download-Ordner konnte nicht angelegt werden.")
             }
             val file = File(downloadsDir, safeFilename)
-            FileOutputStream(file).use { it.write(content.toByteArray(Charsets.UTF_8)) }
-            file.absolutePath
+            if (!file.createNewFile()) {
+                throw IOException("Eine Datei dieses Namens ist bereits vorhanden.")
+            }
+            try {
+                FileOutputStream(file).use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                file.absolutePath
+            } catch (error: IOException) {
+                file.delete()
+                throw error
+            }
         }
     }
 

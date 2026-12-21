@@ -1,13 +1,21 @@
-import 'package:sqflite/sqflite.dart';
+import 'dart:io';
+
 import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
+
 import '../models/fuel_log.dart';
 import '../models/fuel_log_statistics.dart';
+import '../models/import_plan.dart';
 
 class DatabaseService {
   static final DatabaseService _instance = DatabaseService._internal();
   factory DatabaseService() => _instance;
-  DatabaseService._internal();
+  DatabaseService._internal() : _directory = null;
 
+  /// Isolate compatibility tests from the device's application database.
+  DatabaseService.forDirectory(Directory directory) : _directory = directory;
+
+  final Directory? _directory;
   Future<Database>? _databaseFuture;
 
   /// Caches the in-flight open operation as well as the opened database so
@@ -24,7 +32,7 @@ class DatabaseService {
   }
 
   Future<Database> _initDatabase() async {
-    final dbPath = await getDatabasesPath();
+    final dbPath = _directory?.path ?? await getDatabasesPath();
     final path = join(dbPath, 'dieseldusel.db');
     return await openDatabase(
       path,
@@ -54,8 +62,7 @@ class DatabaseService {
             'ALTER TABLE fuel_logs ADD COLUMN consumption_bordcomputer REAL',
           );
         }
-        // Version 3: consumption column removed (not read/written anymore).
-        // SQLite doesn't support DROP COLUMN — we simply stop using it.
+        // Keep the deprecated consumption column on v1/v2 databases.
         if (oldVersion < 4) {
           await db.execute(
             'CREATE INDEX IF NOT EXISTS idx_fuel_logs_date ON fuel_logs(date)',
@@ -100,18 +107,49 @@ class DatabaseService {
     });
   }
 
+  /// Recompute the comparison under the write lock. Two imports confirmed
+  /// from the same preview must not both append the same missing copies.
+  Future<ImportPlan> importLogs(Iterable<FuelLog> logs) async {
+    final db = await database;
+    return db.transaction((transaction) async {
+      final rows = await transaction.query('fuel_logs');
+      final plan = ImportPlan.compare(
+        stored: rows.map(FuelLog.fromMap),
+        incoming: logs,
+      );
+      // The app reads by date DESC, id DESC. Insert older entries first to
+      // retain the file's order even for several stops on the same day.
+      final batch = transaction.batch();
+      for (final log in plan.additions.reversed) {
+        batch.insert('fuel_logs', log.toInsertMap()..remove('id'));
+      }
+      if (plan.newCount > 0) await batch.commit(noResult: true);
+      return plan;
+    });
+  }
+
   Future<int> updateLog(FuelLog log) async {
     if (log.id == null) {
       throw ArgumentError.value(log.id, 'log.id', 'darf nicht null sein');
     }
-    log.validateOrThrow();
     final db = await database;
-    return await db.update(
-      'fuel_logs',
-      log.toMap(),
-      where: 'id = ?',
-      whereArgs: [log.id],
-    );
+    return db.transaction((transaction) async {
+      // Legacy zeroes may survive a note edit, but a known reading cannot
+      // silently turn into a zero. Check the actual row, not UI state.
+      final rows = await transaction.query(
+        'fuel_logs',
+        where: 'id = ?',
+        whereArgs: [log.id],
+      );
+      if (rows.isEmpty) return 0;
+      log.validateOrThrow(previous: FuelLog.fromMap(rows.single));
+      return transaction.update(
+        'fuel_logs',
+        log.toMap()..remove('id'),
+        where: 'id = ?',
+        whereArgs: [log.id],
+      );
+    });
   }
 
   Future<int> deleteLog(int id) async {

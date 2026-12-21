@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:image/image.dart' as image;
 
 class AiScanner {
+  static const defaultModel = 'google/gemini-3-flash-preview';
   static const int maxSourceBytes = 25 * 1024 * 1024;
   static const int maxUploadBytes = 8 * 1024 * 1024;
   static const int maxImageDimension = 1600;
@@ -21,7 +22,7 @@ class AiScanner {
 
   AiScanner({
     required this.apiKey,
-    this.model = 'google/gemini-3-flash-preview',
+    this.model = defaultModel,
     this.requestTimeout = const Duration(seconds: 30),
     this.httpClient,
   });
@@ -32,11 +33,11 @@ class AiScanner {
       preparedImage,
       'Analysiere dieses Foto eines Auto-Armaturenbretts. '
       'Extrahiere folgende Werte und gib sie als JSON zurück:\n'
-      '- consumption: Verbrauch in l/100km (Zahl)\n'
+      '- consumption: Durchschnittsverbrauch in L/100 km, keine Reichweite (Zahl)\n'
       '- total_km: Gesamtkilometerstand (Ganzzahl)\n'
       '- trip_km: Tageskilometer/Trip (Zahl)\n\n'
       'Antworte NUR mit einem JSON-Objekt, keine Erklärung. '
-      'Wenn ein Wert nicht erkennbar ist, setze null.',
+      'Lies nur sichtbare Werte ab. Rechne und schätze nicht. Setze fehlende Werte auf null.',
     );
   }
 
@@ -44,14 +45,14 @@ class AiScanner {
     final preparedImage = await _prepareImage(imageFile);
     return _callApi(
       preparedImage,
-      'Analysiere dieses Foto einer Tankquittung/Kassenbon. '
+      'Analysiere dieses Foto eines Tankbelegs. '
       'Extrahiere folgende Werte und gib sie als JSON zurück:\n'
       '- price_per_liter: Preis pro Liter in EUR (Zahl)\n'
-      '- total_cost: Gesamtbetrag in EUR (Zahl)\n'
+      '- total_cost: Betrag für den getankten Kraftstoff in EUR, ohne weitere Artikel (Zahl)\n'
       '- liters: Getankte Liter (Zahl)\n'
       '- date: Datum im Format YYYY-MM-DD (String)\n\n'
       'Antworte NUR mit einem JSON-Objekt, keine Erklärung. '
-      'Wenn ein Wert nicht erkennbar ist, setze null.',
+      'Lies nur sichtbare Werte ab. Rechne und schätze nicht. Setze fehlende Werte auf null.',
     );
   }
 
@@ -222,5 +223,8 @@ Uint8List _resizeAndCompressImage(Uint8List sourceBytes) {
           );
   }
 
+  // Orientation has been applied to the pixels. Camera and location tags
+  // are not needed by the model. The selected original stays untouched.
+  processed.exif = image.ExifData();
   return image.encodeJpg(processed, quality: 82);
 }

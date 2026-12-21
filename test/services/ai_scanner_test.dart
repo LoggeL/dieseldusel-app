@@ -61,6 +61,44 @@ void main() {
     expect(result['total_km'], 155923);
   });
 
+  test(
+    'strips EXIF only on the upload copy after applying orientation',
+    () async {
+      final source = image.Image(width: 8, height: 12);
+      source.exif.imageIfd.orientation = 6;
+      source.exif.imageIfd.make = 'synthetic camera';
+      final original = image.encodeJpg(source);
+      final file = await createImage();
+      await file.writeAsBytes(original);
+      final client = MockClient((request) async {
+        final payload = jsonDecode(request.body);
+        final String url =
+            payload['messages'][0]['content'][0]['image_url']['url'];
+        final jpeg = base64Decode(url.split(',').last);
+        final uploaded = image.decodeJpg(jpeg)!;
+        expect(uploaded.width, 12);
+        expect(uploaded.height, 8);
+        expect(uploaded.exif.isEmpty, isTrue);
+        return http.Response(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {'content': '{"liters":40}'},
+              },
+            ],
+          }),
+          200,
+        );
+      });
+      final result = await AiScanner(
+        apiKey: 'mock',
+        httpClient: client,
+      ).scanReceipt(file);
+      expect(result['liters'], 40);
+      expect(await file.readAsBytes(), orderedEquals(original));
+    },
+  );
+
   test('rejects structurally invalid success responses', () async {
     final file = await createImage();
     final scanner = AiScanner(

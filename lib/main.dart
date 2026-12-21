@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
+import 'models/logbook.dart';
 import 'screens/history.dart';
 import 'screens/home.dart';
 import 'screens/settings.dart';
 import 'screens/statistics.dart';
+import 'services/fuel_log_repository.dart';
 import 'theme/app_theme.dart';
 
 void main() {
@@ -28,32 +30,68 @@ class DieselDuselApp extends StatelessWidget {
 }
 
 class MainShell extends StatefulWidget {
-  const MainShell({super.key});
+  const MainShell({super.key, this.repository});
+
+  final FuelLogRepository? repository;
 
   @override
   State<MainShell> createState() => _MainShellState();
 }
 
 class _MainShellState extends State<MainShell> {
+  late final _repository = widget.repository ?? FuelLogRepository();
+  final _scanSettings = GlobalKey();
+  final _backups = GlobalKey();
+  Logbook _book = Logbook.loading();
   int _currentIndex = 0;
-  int _dataRevision = 0;
+  int _readNumber = 0;
 
-  void _notifyDataChanged() {
-    if (!mounted) return;
-    setState(() => _dataRevision++);
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    // A slow pull-to-refresh must not undo the result of a later save.
+    final request = ++_readNumber;
+    Logbook next;
+    try {
+      next = Logbook(await _repository.getAllLogs());
+    } catch (_) {
+      next = Logbook.failed();
+    }
+    if (mounted && request == _readNumber) setState(() => _book = next);
+  }
+
+  void _openSettings(GlobalKey section) {
+    setState(() => _currentIndex = 3);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final anchor = section.currentContext;
+      if (anchor != null && _currentIndex == 3) {
+        Scrollable.ensureVisible(anchor, alignment: 0.1);
+      }
+    });
   }
 
   List<Widget> get _pages => [
     HomeScreen(
-      revision: _dataRevision,
+      book: _book,
+      repository: _repository,
       isActive: _currentIndex == 0,
-      onDataChanged: _notifyDataChanged,
+      onOpenSettings: () => _openSettings(_scanSettings),
+      onOpenImport: () => _openSettings(_backups),
+      onRefresh: _refresh,
     ),
-    HistoryScreen(revision: _dataRevision, onDataChanged: _notifyDataChanged),
-    StatisticsScreen(revision: _dataRevision),
+    HistoryScreen(book: _book, onRefresh: _refresh, repository: _repository),
+    StatisticsScreen(book: _book, onRefresh: _refresh),
     SettingsScreen(
       isActive: _currentIndex == 3,
-      onDataChanged: _notifyDataChanged,
+      scanSettingsKey: _scanSettings,
+      backupKey: _backups,
+      repository: _repository,
+      book: _book,
+      onRefresh: _refresh,
     ),
   ];
 
@@ -70,7 +108,11 @@ class _MainShellState extends State<MainShell> {
         body: IndexedStack(index: _currentIndex, children: _pages),
         bottomNavigationBar: NavigationBar(
           selectedIndex: _currentIndex,
-          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+          labelBehavior:
+              MediaQuery.sizeOf(context).width < 380 ||
+                  MediaQuery.textScalerOf(context).scale(12) > 14
+              ? NavigationDestinationLabelBehavior.onlyShowSelected
+              : NavigationDestinationLabelBehavior.alwaysShow,
           onDestinationSelected: (index) {
             if (index != _currentIndex) setState(() => _currentIndex = index);
           },

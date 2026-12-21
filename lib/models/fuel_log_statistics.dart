@@ -43,7 +43,7 @@ class FuelLogStatistics {
       totalKm += log.tripKm;
 
       final bordcomputer = log.consumptionBordcomputer;
-      if (bordcomputer != null) {
+      if (bordcomputer != null && bordcomputer > 0) {
         bordcomputerWeightedSum += bordcomputer * log.tripKm;
         bordcomputerKm += log.tripKm;
       }

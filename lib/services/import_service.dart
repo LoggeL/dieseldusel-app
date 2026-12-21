@@ -46,7 +46,15 @@ class ImportService {
     switch (extension) {
       case '.csv':
       case '.txt':
-        return _parseDelimitedText(utf8.decode(bytes, allowMalformed: true));
+        final String text;
+        try {
+          text = utf8.decode(bytes);
+        } on FormatException {
+          throw const FormatException(
+            'Die Datei enthält ungültige Zeichen. Speichere sie als UTF-8.',
+          );
+        }
+        return _parseDelimitedText(text);
       case '.xlsx':
         return _parseXlsx(bytes);
       case '.xls':
@@ -61,10 +69,12 @@ class ImportService {
   }
 
   ImportParseResult _parseDelimitedText(String content) {
-    final normalized = content
-        .replaceFirst('\ufeff', '')
-        .replaceAll('\r\n', '\n')
-        .replaceAll('\r', '\n');
+    // Normalize the file's line separator. App exports use LF, so CR and
+    // CRLF inside a quoted note must survive an export and re-import.
+    final eol = RegExp(r'\r\n?|\n').firstMatch(content)?.group(0);
+    final normalized = eol == null || eol == '\n'
+        ? content
+        : content.replaceAll(eol, '\n');
     if (normalized.trim().isEmpty) {
       return const ImportParseResult(logs: [], skippedRows: 0);
     }
@@ -81,7 +91,7 @@ class ImportService {
               )
               .convert(normalized)
               .map<List<Object?>>((row) => List<Object?>.from(row));
-      return _parseRows(rows);
+      return _parseRows(rows, delimiter: delimiter);
     } catch (error) {
       throw FormatException('CSV-Datei ist ungültig: $error');
     }
@@ -104,16 +114,7 @@ class ImportService {
       throw const FormatException('JSON-Backup enthält keine Eintragsliste.');
     }
 
-    const columns = _ImportColumns(
-      date: 0,
-      totalKm: 1,
-      tripKm: 2,
-      liters: 3,
-      costs: 4,
-      euroPerLiter: 5,
-      bordcomputer: 6,
-      note: 7,
-    );
+    final columns = _ImportColumns.positionalFor(8);
     final logs = <FuelLog>[];
     final rejectedRows = <ImportRowRejection>[];
 
@@ -191,6 +192,13 @@ class ImportService {
 
   String _detectDelimiter(String content) {
     const candidates = [';', '\t', ','];
+    // A free-text note may contain more commas than the entire header.
+    for (final delimiter in candidates) {
+      final header = FuelLog.csvHeader().replaceAll(';', delimiter);
+      if (content.startsWith('$header\n')) {
+        return delimiter;
+      }
+    }
     final counts = {for (final candidate in candidates) candidate: 0};
     var inQuotes = false;
 
@@ -270,10 +278,14 @@ class ImportService {
     return _parseRows(rows);
   }
 
-  ImportParseResult _parseRows(Iterable<List<Object?>> rows) {
+  ImportParseResult _parseRows(
+    Iterable<List<Object?>> rows, {
+    String? delimiter,
+  }) {
     final logs = <FuelLog>[];
     final rejectedRows = <ImportRowRejection>[];
     _ImportColumns? headerColumns;
+    var headerLength = 0;
     var rowNumber = 0;
 
     for (final row in rows) {
@@ -282,11 +294,26 @@ class ImportService {
 
       if (_looksLikeHeaderRow(row)) {
         headerColumns = _ImportColumns.fromHeader(row);
+        headerLength = row.length;
         continue;
       }
 
       final columns = headerColumns ?? _ImportColumns.positionalFor(row.length);
-      final parsed = _buildLogFromRow(row, columns);
+      // Early releases did not quote separators in the final note column.
+      final hasSplitNote =
+          delimiter != null &&
+          headerColumns != null &&
+          columns.note == headerLength - 1 &&
+          row.length > headerLength;
+      final parsed = _buildLogFromRow(
+        hasSplitNote
+            ? [
+                ...row.take(headerLength - 1),
+                row.skip(headerLength - 1).join(delimiter),
+              ]
+            : row,
+        columns,
+      );
       if (parsed.log != null) {
         logs.add(parsed.log!);
       } else {
@@ -365,9 +392,9 @@ class ImportService {
       costs: costs,
       euroPerLiter: euroPerLiter,
       consumptionBordcomputer: bordcomputer,
-      note: _stringifyCell(_cellAt(row, columns.note)),
+      note: _cellAt(row, columns.note)?.toString() ?? '',
     );
-    final validationIssues = log.validationIssues;
+    final validationIssues = log.importIssues;
     if (validationIssues.isNotEmpty) {
       reasons.addAll(validationIssues.map((issue) => issue.toString()));
       return _ParsedImportRow(reasons: reasons);
@@ -422,13 +449,16 @@ class ImportService {
 
   bool _looksLikeHeaderRow(List<Object?> row) {
     final values = row.map(_normalizeHeader).toList();
-    final hasDate = values.any(
+    final dateIndex = values.indexWhere(
       (value) => value.contains('datum') || value == 'date',
     );
-    final hasDistance = values.any(
-      (value) => value.contains('km') || value.contains('odometer'),
-    );
-    return hasDate && hasDistance;
+    // "Datum und km prüfen" can itself be the note of a valid record.
+    return dateIndex >= 0 &&
+        values.indexed.any(
+          (cell) =>
+              cell.$1 != dateIndex &&
+              (cell.$2.contains('km') || cell.$2.contains('odometer')),
+        );
   }
 
   String? _extractNormalizedDate(Object? value) {

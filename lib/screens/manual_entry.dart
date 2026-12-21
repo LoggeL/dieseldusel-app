@@ -4,658 +4,475 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/fuel_entry.dart';
 import '../models/fuel_log.dart';
 import '../services/fuel_log_repository.dart';
 import '../theme/app_theme.dart';
-import '../utils/app_date.dart';
-import '../utils/app_number.dart';
 import '../widgets/app_ui.dart';
 
 class ManualEntryScreen extends StatefulWidget {
+  const ManualEntryScreen({
+    super.key,
+    this.existingLog,
+    this.sourceImagePath,
+    this.secondImagePath,
+    this.repository,
+  });
+
   final FuelLog? existingLog;
   final String? sourceImagePath;
-
-  const ManualEntryScreen({super.key, this.existingLog, this.sourceImagePath});
+  // The second scan is only a reference during review. Storage still uses the
+  // original first image and the existing per-entry path.
+  final String? secondImagePath;
+  final FuelLogRepository? repository;
 
   @override
   State<ManualEntryScreen> createState() => _ManualEntryScreenState();
 }
 
-enum _FuelValue { liters, costs, price }
-
 class _ManualEntryScreenState extends State<ManualEntryScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _repository = FuelLogRepository();
-
-  final _totalKmCtrl = TextEditingController();
-  final _tripKmCtrl = TextEditingController();
-  final _litersCtrl = TextEditingController();
-  final _costsCtrl = TextEditingController();
-  final _eurPerLiterCtrl = TextEditingController();
-  final _consumptionBcCtrl = TextEditingController();
-  final _noteCtrl = TextEditingController();
-
-  late DateTime _date;
-  late String _initialSnapshot;
-  File? _previewImage;
-  _FuelValue? _autoCalculatedField;
+  late final _repository = widget.repository ?? FuelLogRepository();
+  late final _entry = FuelEntry(widget.existingLog);
+  late final _controllers = {
+    for (final field in EntryField.values)
+      field: TextEditingController(text: _entry.text(field)),
+  };
+  final _keys = {
+    for (final field in EntryField.values)
+      field: GlobalKey<FormFieldState<String>>(),
+  };
+  final _form = GlobalKey<FormState>();
+  final _dateKey = GlobalKey();
+  final _images = <File>[];
   bool _saving = false;
-  bool _allowPop = false;
+  bool _submitted = false;
+  bool _datePicked = false;
 
-  bool get _isEditingPersistedLog => widget.existingLog?.id != null;
-
-  bool get _hasUnsavedChanges => _snapshot() != _initialSnapshot;
-
-  double? get _calculatedConsumption {
-    final liters = tryParseAppDouble(_litersCtrl.text);
-    final tripKm = tryParseAppDouble(_tripKmCtrl.text);
-    if (liters == null || tripKm == null || liters <= 0 || tripKm <= 0) {
-      return null;
-    }
-    return liters / tripKm * 100;
-  }
+  bool get _fromScan => !_entry.isEditing && widget.existingLog != null;
 
   @override
   void initState() {
     super.initState();
-    final log = widget.existingLog;
-    _date = log == null
-        ? DateTime.now()
-        : tryParseAppDate(log.date) ?? DateTime.now();
-
-    if (log != null) {
-      _totalKmCtrl.text = log.totalKm.toString();
-      _tripKmCtrl.text = _formatInput(log.tripKm, 1);
-      _litersCtrl.text = _formatInput(log.liters, 2);
-      _costsCtrl.text = _formatInput(log.costs, 2);
-      _eurPerLiterCtrl.text = _formatInput(log.euroPerLiter, 3);
-      _consumptionBcCtrl.text = log.consumptionBordcomputer == null
-          ? ''
-          : _formatInput(log.consumptionBordcomputer!, 1);
-      _noteCtrl.text = log.note;
+    for (final path in [widget.sourceImagePath, widget.secondImagePath]) {
+      if (path != null) _images.add(File(path));
     }
+    if (_entry.isEditing && _images.isEmpty) _loadSavedImage();
+  }
 
-    final sourcePath = widget.sourceImagePath;
-    if (sourcePath != null) {
-      final sourceFile = File(sourcePath);
-      if (sourceFile.existsSync()) _previewImage = sourceFile;
+  Future<void> _loadSavedImage() async {
+    try {
+      final image = await _repository.imageStorageService.getImage(
+        widget.existingLog!.id!,
+      );
+      if (image != null && mounted) setState(() => _images.add(image));
+    } on Exception {
+      // The row is still editable when the optional photo is unavailable.
     }
-
-    if (log?.id != null && _previewImage == null) {
-      _repository.imageStorageService.getImage(log!.id!).then((file) {
-        if (file != null && mounted) setState(() => _previewImage = file);
-      });
-    }
-
-    _initialSnapshot = _snapshot();
   }
 
   @override
   void dispose() {
-    _totalKmCtrl.dispose();
-    _tripKmCtrl.dispose();
-    _litersCtrl.dispose();
-    _costsCtrl.dispose();
-    _eurPerLiterCtrl.dispose();
-    _consumptionBcCtrl.dispose();
-    _noteCtrl.dispose();
+    for (final controller in _controllers.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
-  String _snapshot() {
-    return <String>[
-      DateFormat('yyyy-MM-dd').format(_date),
-      _totalKmCtrl.text,
-      _tripKmCtrl.text,
-      _litersCtrl.text,
-      _costsCtrl.text,
-      _eurPerLiterCtrl.text,
-      _consumptionBcCtrl.text,
-      _noteCtrl.text,
-    ].join('\u241f');
-  }
-
-  String _formatInput(double value, int decimals) {
-    var formatted = value.toStringAsFixed(decimals);
-    formatted = formatted.replaceFirst(RegExp(r'\.?0+$'), '');
-    return formatted.replaceAll('.', ',');
-  }
-
-  void _notifyChanged([String? _]) {
-    if (mounted) setState(() {});
-  }
-
-  void _onFuelValueChanged(_FuelValue changed, String value) {
-    if (_autoCalculatedField == changed) _autoCalculatedField = null;
-    if (value.trim().isNotEmpty) _applyAutoCalculation();
-    _notifyChanged();
-  }
-
-  void _applyAutoCalculation() {
-    final costs = tryParseAppDouble(_costsCtrl.text);
-    final price = tryParseAppDouble(_eurPerLiterCtrl.text);
-    final liters = tryParseAppDouble(_litersCtrl.text);
-
-    if (costs != null &&
-        costs > 0 &&
-        price != null &&
-        price > 0 &&
-        (_litersCtrl.text.trim().isEmpty ||
-            _autoCalculatedField == _FuelValue.liters)) {
-      _litersCtrl.text = _formatInput(costs / price, 2);
-      _autoCalculatedField = _FuelValue.liters;
-      return;
-    }
-
-    if (costs != null &&
-        costs > 0 &&
-        liters != null &&
-        liters > 0 &&
-        (_eurPerLiterCtrl.text.trim().isEmpty ||
-            _autoCalculatedField == _FuelValue.price)) {
-      _eurPerLiterCtrl.text = _formatInput(costs / liters, 3);
-      _autoCalculatedField = _FuelValue.price;
-      return;
-    }
-
-    if (liters != null &&
-        liters > 0 &&
-        price != null &&
-        price > 0 &&
-        (_costsCtrl.text.trim().isEmpty ||
-            _autoCalculatedField == _FuelValue.costs)) {
-      _costsCtrl.text = _formatInput(liters * price, 2);
-      _autoCalculatedField = _FuelValue.costs;
-    }
-  }
-
-  String? get _autoCalculationMessage {
-    return switch (_autoCalculatedField) {
-      _FuelValue.liters => 'Getankte Menge automatisch berechnet',
-      _FuelValue.costs => 'Gesamtkosten automatisch berechnet',
-      _FuelValue.price => 'Preis pro Liter automatisch berechnet',
-      null => null,
-    };
+  void _edit(VoidCallback update) {
+    setState(() {
+      update();
+      for (final field in EntryField.values) {
+        final controller = _controllers[field]!;
+        final value = _entry.text(field);
+        if (controller.text != value) controller.text = value;
+      }
+    });
   }
 
   Future<void> _pickDate() async {
-    final picked = await showDatePicker(
+    final initial = _entry.date ?? DateTime.now();
+    final first = DateTime(2000);
+    final last = DateTime.now().add(const Duration(days: 1));
+    final result = await showDatePicker(
       context: context,
-      initialDate: _date,
-      firstDate: DateTime(2000),
-      lastDate: DateTime.now().add(const Duration(days: 1)),
+      initialDate: initial,
+      firstDate: initial.isBefore(first) ? initial : first,
+      lastDate: initial.isAfter(last) ? initial : last,
       helpText: 'Tankdatum auswählen',
       cancelText: 'Abbrechen',
       confirmText: 'Übernehmen',
     );
-    if (picked != null && picked != _date && mounted) {
-      setState(() => _date = picked);
+    if (result != null && mounted) {
+      setState(() {
+        _entry.date = result;
+        _datePicked = true;
+      });
     }
   }
 
-  Future<bool> _confirmDiscard() async {
+  Future<void> _confirmDiscard() async {
+    if (_saving || !_entry.hasChanges) return;
     final discard = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        icon: const Icon(Icons.edit_note_rounded),
+      builder: (context) => AlertDialog(
         title: const Text('Änderungen verwerfen?'),
-        content: const Text('Deine Eingaben wurden noch nicht gespeichert.'),
+        content: const Text('Deine Eingaben sind noch nicht gespeichert.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
+            onPressed: () => Navigator.pop(context, false),
             child: const Text('Weiter bearbeiten'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
+            onPressed: () => Navigator.pop(context, true),
             child: const Text('Verwerfen'),
           ),
         ],
       ),
     );
-    return discard ?? false;
-  }
-
-  Future<void> _handleBlockedPop() async {
-    if (!_hasUnsavedChanges || _saving) return;
-    if (!await _confirmDiscard() || !mounted) return;
-    setState(() => _allowPop = true);
-    await Future<void>.delayed(Duration.zero);
-    if (mounted) Navigator.pop(context);
-  }
-
-  String? _requiredIntegerValidator(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return 'Kilometerstand fehlt.';
-    final value = tryParseAppInt(raw);
-    if (value == null) return 'Bitte eine ganze Zahl eingeben.';
-    if (value <= 0) return 'Der Kilometerstand muss größer als 0 sein.';
-    if (value > 9999999) return 'Bitte den Kilometerstand prüfen.';
-    return null;
-  }
-
-  String? Function(String?) _numberValidator({
-    required String label,
-    required double maximum,
-    bool required = true,
-  }) {
-    return (raw) {
-      final text = raw?.trim() ?? '';
-      if (text.isEmpty) return required ? '$label fehlt.' : null;
-      final value = tryParseAppDouble(text);
-      if (value == null) return 'Bitte eine gültige Zahl eingeben.';
-      if (value <= 0) return '$label muss größer als 0 sein.';
-      if (value > maximum) return 'Bitte $label prüfen.';
-      return null;
-    };
+    if (discard == true && mounted) Navigator.pop(context);
   }
 
   Future<void> _save() async {
     if (_saving) return;
-    _applyAutoCalculation();
-    setState(() {});
-    if (!_formKey.currentState!.validate()) return;
-
-    final log = FuelLog(
-      id: _isEditingPersistedLog ? widget.existingLog?.id : null,
-      date: DateFormat('yyyy-MM-dd').format(_date),
-      totalKm: tryParseAppInt(_totalKmCtrl.text)!,
-      tripKm: tryParseAppDouble(_tripKmCtrl.text)!,
-      liters: tryParseAppDouble(_litersCtrl.text)!,
-      costs: tryParseAppDouble(_costsCtrl.text)!,
-      euroPerLiter: tryParseAppDouble(_eurPerLiterCtrl.text)!,
-      consumptionBordcomputer: _consumptionBcCtrl.text.trim().isEmpty
-          ? null
-          : tryParseAppDouble(_consumptionBcCtrl.text),
-      note: _noteCtrl.text.trim(),
-    );
+    FocusScope.of(context).unfocus();
+    setState(() => _submitted = true);
+    if (!_form.currentState!.validate() || _entry.date == null) {
+      final key = _entry.date == null
+          ? _dateKey
+          : _keys[EntryField.values.firstWhere(
+              (f) => _entry.error(f) != null,
+            )]!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (key.currentContext case final fieldContext?) {
+          Scrollable.ensureVisible(
+            fieldContext,
+            alignment: 0.3,
+            duration: const Duration(milliseconds: 220),
+          );
+        }
+      });
+      return;
+    }
 
     setState(() => _saving = true);
     try {
-      if (_isEditingPersistedLog) {
-        await _repository.updateLog(log);
+      final log = _entry.toLog();
+      if (_entry.isEditing) {
+        final count = await _repository.updateLog(log);
+        if (count != 1) throw StateError('Eintrag nicht mehr vorhanden.');
       } else {
         String? imageToKeep;
-        if (widget.sourceImagePath case final sourceImagePath?) {
+        if (widget.sourceImagePath case final source?) {
           final prefs = await SharedPreferences.getInstance();
-          final saveImages = prefs.getBool('save_scan_images') ?? false;
-          if (saveImages) imageToKeep = sourceImagePath;
+          if (prefs.getBool('save_scan_images') == true) imageToKeep = source;
         }
         await _repository.insertLog(log, sourceImagePath: imageToKeep);
       }
     } catch (error) {
-      if (mounted) {
-        setState(() => _saving = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Speichern fehlgeschlagen: $error')),
-        );
-      }
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is StateError
+                ? error.message
+                : 'Speichern fehlgeschlagen. Deine Eingaben bleiben im Formular.',
+          ),
+        ),
+      );
       return;
     }
 
-    if (!mounted) return;
-    _initialSnapshot = _snapshot();
-    _allowPop = true;
-    Navigator.pop(context, true);
-  }
-
-  Future<void> _showImage() async {
-    final file = _previewImage;
-    if (file == null) return;
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => Dialog.fullscreen(
-        child: Scaffold(
-          appBar: AppBar(
-            title: const Text('Scan-Foto'),
-            leading: IconButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              icon: const Icon(Icons.close_rounded),
-              tooltip: 'Schließen',
-            ),
-          ),
-          body: InteractiveViewer(
-            minScale: 0.8,
-            maxScale: 5,
-            child: Center(
-              child: Image.file(
-                file,
-                fit: BoxFit.contain,
-                errorBuilder: (_, _, _) => const AppEmptyState(
-                  icon: Icons.broken_image_outlined,
-                  title: 'Foto nicht verfügbar',
-                  message: 'Die Bilddatei konnte nicht geöffnet werden.',
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+    if (mounted) Navigator.pop(context, true);
   }
 
   @override
   Widget build(BuildContext context) {
-    final isEditing = _isEditingPersistedLog;
-    return PopScope<Object?>(
-      canPop: _allowPop || !_hasUnsavedChanges,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isEditing = _entry.isEditing;
+    final title = isEditing
+        ? 'Eintrag bearbeiten'
+        : _fromScan
+        ? 'Scan prüfen'
+        : 'Tankstopp erfassen';
+    return PopScope<bool>(
+      canPop: !_saving && !_entry.hasChanges,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _handleBlockedPop();
+        if (!didPop) _confirmDiscard();
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(isEditing ? 'Eintrag bearbeiten' : 'Tankstopp'),
+          title: FittedBox(fit: BoxFit.scaleDown, child: Text(title)),
         ),
-        body: Form(
-          key: _formKey,
-          autovalidateMode: AutovalidateMode.onUserInteraction,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              return SingleChildScrollView(
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpacing.page,
-                  AppSpacing.sm,
-                  AppSpacing.page,
-                  AppSpacing.xxl,
-                ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 780),
+        body: SafeArea(
+          top: false,
+          bottom: false,
+          child: AbsorbPointer(
+            absorbing: _saving,
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md,
+                AppSpacing.xs,
+                AppSpacing.md,
+                AppSpacing.xxl,
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 720),
+                  child: Form(
+                    key: _form,
+                    autovalidateMode: _submitted
+                        ? AutovalidateMode.always
+                        : AutovalidateMode.disabled,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        PageIntro(
-                          eyebrow: isEditing ? 'Fahrtenbuch' : 'Neuer Eintrag',
-                          title: isEditing
-                              ? 'Tankstopp aktualisieren'
-                              : widget.existingLog == null
-                              ? 'Tankstopp erfassen'
-                              : 'Scan prüfen',
-                          subtitle: widget.existingLog != null && !isEditing
-                              ? 'Kontrolliere die erkannten Werte und ergänze fehlende Angaben.'
-                              : 'Ein klarer Datensatz macht Verbrauch und Kosten vergleichbar.',
-                        ),
-                        if (_previewImage != null) ...[
-                          const SizedBox(height: AppSpacing.xl),
-                          _ImagePreview(
-                            file: _previewImage!,
-                            onTap: _showImage,
+                        if (_images.isNotEmpty) ...[
+                          Row(
+                            children: [
+                              for (final (index, image) in _images.indexed) ...[
+                                if (index > 0)
+                                  const SizedBox(width: AppSpacing.sm),
+                                Expanded(child: _Photo(image: image)),
+                              ],
+                            ],
                           ),
+                          const SizedBox(height: AppSpacing.sm),
                         ],
-                        const SizedBox(height: AppSpacing.xl),
-                        _EntrySection(
+                        if (_fromScan) ...[
+                          Text(
+                            'Vergleiche die Werte mit dem Foto und ergänze leere Felder.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.md),
+                        ],
+                        if (_entry.hasLegacyZeros) ...[
+                          const _Hint(
+                            text:
+                                'Dieser Eintrag enthält Nullwerte. Du kannst sie bei Bedarf ergänzen oder unverändert lassen.',
+                          ),
+                          const SizedBox(height: AppSpacing.md),
+                        ],
+                        _Group(
                           icon: Icons.route_rounded,
                           title: 'Fahrt',
-                          subtitle: 'Wann und wie weit bist du gefahren?',
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _DateField(date: _date, onTap: _pickDate),
-                              const SizedBox(height: AppSpacing.sm),
-                              _FieldGrid(
-                                children: [
-                                  _buildNumberField(
-                                    controller: _totalKmCtrl,
-                                    label: 'Kilometerstand',
-                                    suffix: 'km',
-                                    icon: Icons.speed_rounded,
-                                    validator: _requiredIntegerValidator,
-                                    decimal: false,
-                                  ),
-                                  _buildNumberField(
-                                    controller: _tripKmCtrl,
-                                    label: 'Strecke seit letztem Tanken',
-                                    suffix: 'km',
-                                    icon: Icons.alt_route_rounded,
-                                    validator: _numberValidator(
-                                      label: 'Strecke',
-                                      maximum: 10000,
-                                    ),
-                                    onChanged: _notifyChanged,
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
+                          children: [
+                            _DateField(
+                              key: _dateKey,
+                              date: _entry.date,
+                              showDefault:
+                                  _fromScan &&
+                                  widget.existingLog!.date.isEmpty &&
+                                  !_datePicked,
+                              onTap: _pickDate,
+                            ),
+                            _Pair(
+                              first: _field(EntryField.odometer),
+                              second: _field(EntryField.trip),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: AppSpacing.md),
-                        _EntrySection(
-                          icon: Icons.local_gas_station_rounded,
+                        const SizedBox(height: AppSpacing.sm),
+                        _Group(
                           title: 'Tankvorgang',
-                          subtitle:
-                              'Zwei Werte genügen – der fehlende dritte wird berechnet.',
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _FieldGrid(
-                                children: [
-                                  _buildNumberField(
-                                    controller: _litersCtrl,
-                                    label: 'Getankte Menge',
-                                    suffix: 'L',
-                                    icon: Icons.water_drop_outlined,
-                                    validator: _numberValidator(
-                                      label: 'Getankte Menge',
-                                      maximum: 500,
-                                    ),
-                                    onChanged: (value) => _onFuelValueChanged(
-                                      _FuelValue.liters,
-                                      value,
-                                    ),
-                                  ),
-                                  _buildNumberField(
-                                    controller: _costsCtrl,
-                                    label: 'Gesamtkosten',
-                                    suffix: '€',
-                                    icon: Icons.payments_outlined,
-                                    validator: _numberValidator(
-                                      label: 'Gesamtkosten',
-                                      maximum: 10000,
-                                    ),
-                                    onChanged: (value) => _onFuelValueChanged(
-                                      _FuelValue.costs,
-                                      value,
-                                    ),
-                                  ),
-                                  _buildNumberField(
-                                    controller: _eurPerLiterCtrl,
-                                    label: 'Preis pro Liter',
-                                    suffix: '€/L',
-                                    icon: Icons.sell_outlined,
-                                    validator: _numberValidator(
-                                      label: 'Preis pro Liter',
-                                      maximum: 10,
-                                    ),
-                                    onChanged: (value) => _onFuelValueChanged(
-                                      _FuelValue.price,
-                                      value,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              if (_autoCalculationMessage != null) ...[
-                                const SizedBox(height: AppSpacing.sm),
-                                Text(
-                                  _autoCalculationMessage!,
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.primary,
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                          icon: Icons.local_gas_station_rounded,
+                          children: [
+                            if (!isEditing && _entry.calculated == null)
+                              Text(
+                                'Zwei Angaben reichen. Wir berechnen die dritte.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
                                 ),
-                              ],
-                              const SizedBox(height: AppSpacing.md),
-                              _ConsumptionPreview(
-                                consumption: _calculatedConsumption,
                               ),
-                            ],
-                          ),
+                            _Pair(
+                              first: _field(EntryField.liters),
+                              second: _field(EntryField.costs),
+                            ),
+                            _Pair(
+                              first: _field(EntryField.price),
+                              second: _Consumption(value: _entry.consumption),
+                            ),
+                            if (_entry.calculated case final field?)
+                              Text(
+                                '${field.label} automatisch berechnet',
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: scheme.primary,
+                                ),
+                              )
+                            else if (_entry.canCalculate case final field?)
+                              OutlinedButton.icon(
+                                onPressed: () => _edit(_entry.calculate),
+                                icon: const Icon(Icons.calculate_outlined),
+                                label: Text('${field.label} berechnen'),
+                              ),
+                          ],
                         ),
-                        const SizedBox(height: AppSpacing.md),
-                        _EntrySection(
-                          icon: Icons.tune_rounded,
+                        const SizedBox(height: AppSpacing.sm),
+                        _Group(
+                          icon: Icons.notes_rounded,
                           title: 'Optional',
-                          subtitle: 'Zusätzliche Werte für spätere Vergleiche.',
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _FieldGrid(
-                                children: [
-                                  _buildNumberField(
-                                    controller: _consumptionBcCtrl,
-                                    label: 'Bordcomputer-Verbrauch',
-                                    suffix: 'l/100 km',
-                                    icon: Icons.monitor_heart_outlined,
-                                    validator: _numberValidator(
-                                      label: 'Bordcomputer-Verbrauch',
-                                      maximum: 100,
-                                      required: false,
-                                    ),
-                                    onChanged: _notifyChanged,
-                                  ),
-                                ],
+                          children: [
+                            _field(EntryField.computer),
+                            TextFormField(
+                              initialValue: _entry.note,
+                              minLines: 1,
+                              maxLines: 6,
+                              textCapitalization: TextCapitalization.sentences,
+                              textInputAction: TextInputAction.newline,
+                              onChanged: (value) =>
+                                  setState(() => _entry.note = value),
+                              decoration: const InputDecoration(
+                                labelText: 'Notiz',
+                                hintText:
+                                    'Tankstelle, Route oder Besonderheiten',
+                                alignLabelWithHint: true,
                               ),
-                              const SizedBox(height: AppSpacing.sm),
-                              TextFormField(
-                                controller: _noteCtrl,
-                                minLines: 3,
-                                maxLines: 6,
-                                maxLength: 500,
-                                textCapitalization:
-                                    TextCapitalization.sentences,
-                                textInputAction: TextInputAction.newline,
-                                onChanged: _notifyChanged,
-                                decoration: const InputDecoration(
-                                  labelText: 'Notiz',
-                                  hintText:
-                                      'Tankstelle, Route oder Besonderheiten',
-                                  alignLabelWithHint: true,
-                                  prefixIcon: Icon(Icons.notes_rounded),
-                                ),
-                              ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
                 ),
-              );
-            },
+              ),
+            ),
           ),
         ),
-        bottomNavigationBar: _SaveBar(
-          isSaving: _saving,
-          isEditing: isEditing,
-          onSave: _save,
+        bottomNavigationBar: Material(
+          color: scheme.surfaceContainerLow,
+          child: SafeArea(
+            top: false,
+            minimum: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: AppSpacing.sm,
+            ),
+            child: Align(
+              heightFactor: 1,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _saving || (isEditing && !_entry.hasChanges)
+                        ? null
+                        : _save,
+                    icon: _saving
+                        ? const SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.check_rounded),
+                    label: Text(
+                      _saving
+                          ? 'Wird gespeichert …'
+                          : isEditing
+                          ? 'Änderungen speichern'
+                          : 'Tankstopp speichern',
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildNumberField({
-    required TextEditingController controller,
-    required String label,
-    required String suffix,
-    required IconData icon,
-    required FormFieldValidator<String> validator,
-    bool decimal = true,
-    ValueChanged<String>? onChanged,
-  }) {
+  Widget _field(EntryField field) {
+    final scheme = Theme.of(context).colorScheme;
     return TextFormField(
-      controller: controller,
-      keyboardType: TextInputType.numberWithOptions(decimal: decimal),
+      key: _keys[field],
+      controller: _controllers[field],
+      keyboardType: TextInputType.numberWithOptions(
+        decimal: field != EntryField.odometer,
+      ),
       textInputAction: TextInputAction.next,
-      onChanged: onChanged ?? _notifyChanged,
-      validator: validator,
+      onChanged: (value) => _edit(() => _entry.change(field, value)),
+      validator: (_) => _entry.error(field),
+      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+        color: _entry.calculated == field ? scheme.primary : scheme.onSurface,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
       decoration: InputDecoration(
-        labelText: label,
-        suffixText: suffix,
-        prefixIcon: Icon(icon),
+        labelText: field.label,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        suffixText: field.unit,
+        fillColor: scheme.surfaceContainerLow,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm,
+          vertical: AppSpacing.md,
+        ),
       ),
     );
   }
 }
 
-class _EntrySection extends StatelessWidget {
-  const _EntrySection({
+class _Group extends StatelessWidget {
+  const _Group({
     required this.icon,
     required this.title,
-    required this.subtitle,
-    required this.child,
+    required this.children,
   });
-
   final IconData icon;
   final String title;
-  final String subtitle;
-  final Widget child;
+  final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return AppSurfaceCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(AppRadii.small),
-                ),
-                child: Icon(icon, color: theme.colorScheme.primary),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: theme.textTheme.titleLarge),
-                    const SizedBox(height: AppSpacing.xxs),
-                    Text(
-                      subtitle,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              Icon(icon, size: 21, color: theme.colorScheme.primary),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(child: Text(title, style: theme.textTheme.titleMedium)),
             ],
           ),
-          const SizedBox(height: AppSpacing.lg),
-          child,
+          for (final child in children) ...[
+            const SizedBox(height: AppSpacing.md),
+            child,
+          ],
         ],
       ),
     );
   }
 }
 
-class _FieldGrid extends StatelessWidget {
-  const _FieldGrid({required this.children});
-
-  final List<Widget> children;
+class _Pair extends StatelessWidget {
+  const _Pair({required this.first, required this.second});
+  final Widget first;
+  final Widget second;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final textScale = MediaQuery.textScalerOf(context).scale(1);
-        final useColumns = constraints.maxWidth >= 560 && textScale <= 1.35;
-        final width = useColumns
-            ? (constraints.maxWidth - AppSpacing.sm) / 2
-            : constraints.maxWidth;
-        return Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.sm,
+        if (constraints.maxWidth <
+            282 * MediaQuery.textScalerOf(context).scale(1)) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              first,
+              const SizedBox(height: AppSpacing.md),
+              second,
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (final child in children) SizedBox(width: width, child: child),
+            Expanded(child: first),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(child: second),
           ],
         );
       },
@@ -664,236 +481,173 @@ class _FieldGrid extends StatelessWidget {
 }
 
 class _DateField extends StatelessWidget {
-  const _DateField({required this.date, required this.onTap});
-
-  final DateTime date;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final label = DateFormat('dd.MM.yyyy').format(date);
-    return Semantics(
-      button: true,
-      label: 'Tankdatum $label ändern',
-      child: Material(
-        color: theme.colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(AppRadii.medium),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(AppRadii.medium),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-              vertical: AppSpacing.sm,
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.calendar_month_rounded,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Tankdatum',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      Text(label, style: theme.textTheme.titleMedium),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Icon(
-                  Icons.edit_calendar_rounded,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ConsumptionPreview extends StatelessWidget {
-  const _ConsumptionPreview({required this.consumption});
-
-  final double? consumption;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final value = consumption == null
-        ? 'Wird aus Litern und Strecke berechnet'
-        : '${consumption!.toStringAsFixed(1).replaceAll('.', ',')} l/100 km';
-    return Semantics(
-      label: consumption == null
-          ? 'Berechneter Verbrauch noch nicht verfügbar'
-          : 'Berechneter Verbrauch $value',
-      child: Container(
-        padding: const EdgeInsets.all(AppSpacing.md),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.secondary.withValues(alpha: 0.09),
-          borderRadius: BorderRadius.circular(AppRadii.medium),
-          border: Border.all(
-            color: theme.colorScheme.secondary.withValues(alpha: 0.3),
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.insights_rounded, color: theme.colorScheme.secondary),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Berechneter Verbrauch',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xxs),
-                  Text(
-                    value,
-                    style: consumption == null
-                        ? theme.textTheme.bodyMedium
-                        : theme.textTheme.titleLarge?.copyWith(
-                            color: theme.colorScheme.secondary,
-                          ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ImagePreview extends StatelessWidget {
-  const _ImagePreview({required this.file, required this.onTap});
-
-  final File file;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return AppSurfaceCard(
-      onTap: onTap,
-      semanticLabel: 'Scan-Foto öffnen und vergrößern',
-      padding: EdgeInsets.zero,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadii.large - 1),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AspectRatio(
-              aspectRatio: 16 / 7,
-              child: ColoredBox(
-                color: theme.colorScheme.surfaceContainerLowest,
-                child: Image.file(
-                  file,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => Icon(
-                    Icons.broken_image_outlined,
-                    color: theme.colorScheme.onSurfaceVariant,
-                    size: 40,
-                  ),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md,
-                vertical: AppSpacing.sm,
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.image_outlined,
-                    size: 20,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
-                  const Expanded(child: Text('Scan-Foto zur Kontrolle')),
-                  const SizedBox(width: AppSpacing.xs),
-                  Text(
-                    'Vergrößern',
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: theme.colorScheme.primary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SaveBar extends StatelessWidget {
-  const _SaveBar({
-    required this.isSaving,
-    required this.isEditing,
-    required this.onSave,
+  const _DateField({
+    super.key,
+    required this.date,
+    required this.onTap,
+    required this.showDefault,
   });
-
-  final bool isSaving;
-  final bool isEditing;
-  final VoidCallback onSave;
+  final DateTime? date;
+  final VoidCallback onTap;
+  final bool showDefault;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Material(
-      color: theme.colorScheme.surfaceContainerLow,
-      child: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.fromLTRB(
-          AppSpacing.page,
-          AppSpacing.sm,
-          AppSpacing.page,
-          AppSpacing.sm,
-        ),
-        child: Align(
-          alignment: Alignment.center,
-          heightFactor: 1,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 780),
-            child: SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: isSaving ? null : onSave,
-                icon: isSaving
-                    ? const SizedBox.square(
-                        dimension: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2.2),
-                      )
-                    : const Icon(Icons.check_rounded),
-                label: Text(
-                  isSaving
-                      ? 'Wird gespeichert …'
-                      : isEditing
-                      ? 'Änderungen speichern'
-                      : 'Tankstopp speichern',
+      color: theme.colorScheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(AppRadii.medium),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadii.medium),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.sm,
+            vertical: AppSpacing.sm,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.calendar_today_outlined,
+                size: 20,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(
+                  date == null
+                      ? 'Bitte Tankdatum wählen'
+                      : '${DateFormat('dd.MM.yyyy').format(date!)}${showDefault ? ' (heute voreingestellt)' : ''}',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: date == null ? theme.colorScheme.error : null,
+                  ),
                 ),
               ),
-            ),
+              const SizedBox(width: AppSpacing.xs),
+              Icon(
+                Icons.edit_outlined,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
           ),
         ),
       ),
     );
   }
+}
+
+class _Hint extends StatelessWidget {
+  const _Hint({required this.text});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(
+          Icons.info_outline_rounded,
+          color: theme.colorScheme.secondary,
+          size: 19,
+        ),
+        const SizedBox(width: AppSpacing.xs),
+        Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
+      ],
+    );
+  }
+}
+
+class _Consumption extends StatelessWidget {
+  const _Consumption({required this.value});
+  final double? value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final amount = value?.toStringAsFixed(1).replaceAll('.', ',');
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.sm,
+        vertical: AppSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.secondary.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(AppRadii.medium),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Verbrauch',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          Text(
+            amount == null ? 'Noch offen' : '$amount L/100 km',
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: theme.colorScheme.secondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Photo extends StatelessWidget {
+  const _Photo({required this.image});
+  final File image;
+
+  @override
+  Widget build(BuildContext context) {
+    return AppSurfaceCard(
+      semanticLabel: 'Scan-Foto vergrößern',
+      padding: EdgeInsets.zero,
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (context) => Dialog.fullscreen(
+          child: Scaffold(
+            appBar: AppBar(title: const Text('Scan-Foto')),
+            body: InteractiveViewer(
+              minScale: 0.8,
+              maxScale: 5,
+              child: Center(child: _image(fullSize: true)),
+            ),
+          ),
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadii.medium),
+        child: SizedBox(
+          height: 112,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _image(fullSize: false),
+              const Positioned(
+                bottom: AppSpacing.xs,
+                right: AppSpacing.xs,
+                child: CircleAvatar(
+                  backgroundColor: Colors.black54,
+                  radius: 16,
+                  child: Icon(Icons.zoom_in, size: 20, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _image({required bool fullSize}) => Image.file(
+    image,
+    cacheWidth: fullSize ? null : 480,
+    fit: BoxFit.contain,
+    errorBuilder: (_, _, _) =>
+        const Center(child: Text('Foto nicht verfügbar')),
+  );
 }

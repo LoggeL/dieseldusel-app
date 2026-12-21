@@ -1,45 +1,48 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/fuel_log.dart';
+import '../models/logbook.dart';
+import '../services/ai_scanner.dart';
 import '../services/fuel_log_repository.dart';
 import '../services/import_service.dart';
+import '../services/logbook_backup.dart';
 import '../services/updater.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_ui.dart';
+import '../widgets/import_preview.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, this.isActive = true, this.onDataChanged});
+  const SettingsScreen({
+    super.key,
+    required this.book,
+    required this.repository,
+    required this.onRefresh,
+    this.isActive = true,
+    this.scanSettingsKey,
+    this.backupKey,
+  });
 
   final bool isActive;
-  final VoidCallback? onDataChanged;
+  final Key? scanSettingsKey;
+  final Key? backupKey;
+  final Logbook book;
+  final FuelLogRepository repository;
+  final Future<void> Function() onRefresh;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
-  static const _defaultModel = 'google/gemini-3-flash-preview';
-  static const _storageChannel = MethodChannel('dieseldusel/storage');
+enum _DataAction { import, csv, json, share, clear }
 
-  static const _demoHeaders = [
-    'Datum',
-    'Gesamt-km',
-    'Trip-km',
-    'Liter',
-    'Kosten',
-    'EUR/Liter',
-    'Verbrauch Bordcomputer',
-    'Notiz',
-  ];
+class _SettingsScreenState extends State<SettingsScreen> {
+  static final _demoHeaders = FuelLog.csvHeader().split(';');
 
   static const _demoRow = [
     '2026-03-08',
@@ -56,18 +59,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _nameCtrl = TextEditingController();
   final _apiKeyCtrl = TextEditingController();
   final _modelCtrl = TextEditingController();
-  final _repository = FuelLogRepository();
-  final _importService = const ImportService();
 
   bool _isLoading = true;
   bool _savingSettings = false;
   bool _savingImagePreference = false;
   bool _showApiKey = false;
   bool _saveScanImages = false;
-  bool _importing = false;
-  bool _exportingCsv = false;
-  bool _exportingJson = false;
-  bool _clearing = false;
+  _DataAction? _busy;
   bool _checkingUpdate = false;
 
   String? _loadError;
@@ -75,9 +73,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _buildNumber = '';
   UpdateCheckResult? _lastUpdateResult;
   _OperationNotice? _dataNotice;
-
-  bool get _dataOperationRunning =>
-      _importing || _exportingCsv || _exportingJson || _clearing;
 
   @override
   void initState() {
@@ -98,7 +93,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       _nameCtrl.text = prefs.getString('user_name') ?? '';
       _apiKeyCtrl.text = prefs.getString('openrouter_api_key') ?? '';
-      _modelCtrl.text = prefs.getString('openrouter_model') ?? _defaultModel;
+      _modelCtrl.text =
+          prefs.getString('openrouter_model') ?? AiScanner.defaultModel;
       setState(() {
         _saveScanImages = prefs.getBool('save_scan_images') ?? false;
         _appVersion = packageInfo?.version ?? '';
@@ -124,7 +120,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _savingSettings = true);
 
     final model = _modelCtrl.text.trim().isEmpty
-        ? _defaultModel
+        ? AiScanner.defaultModel
         : _modelCtrl.text.trim();
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -132,7 +128,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         prefs.setString('user_name', _nameCtrl.text.trim()),
         prefs.setString('openrouter_api_key', _apiKeyCtrl.text.trim()),
         prefs.setString('openrouter_model', model),
-        prefs.setBool('save_scan_images', _saveScanImages),
       ]);
       if (results.any((saved) => !saved)) {
         throw StateError('Einstellung konnte nicht gespeichert werden.');
@@ -170,215 +165,114 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _importData() async {
-    if (_dataOperationRunning) return;
-
+  Future<void> _runDataAction(_DataAction action) async {
+    if (_busy != null) return;
+    setState(() {
+      _busy = action;
+      _dataNotice = null;
+    });
     try {
-      final selection = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['csv', 'txt', 'xls', 'xlsx', 'json'],
-      );
-      if (selection == null || selection.files.isEmpty) return;
-
-      final path = selection.files.single.path;
-      if (path == null) {
-        _setDataNotice(
-          const _OperationNotice(
-            title: 'Import nicht möglich',
-            message:
-                'Auf die ausgewählte Datei konnte nicht zugegriffen werden.',
-            isError: true,
-          ),
-        );
-        return;
-      }
-
-      setState(() {
-        _importing = true;
-        _dataNotice = null;
-      });
-
-      final parseResult = await _importService.parseFile(File(path));
-      if (parseResult.logs.isEmpty) {
-        _setDataNotice(
-          _OperationNotice(
-            title: 'Keine Einträge importiert',
-            message: parseResult.skippedRows > 0
-                ? '${parseResult.skippedRows} Zeilen waren unvollständig oder ungültig.'
-                : 'Die Datei enthält keine erkennbaren Tankstopps.',
-            isError: true,
-          ),
-        );
-        return;
-      }
-
-      await _repository.insertLogs(parseResult.logs);
-      if (!mounted) return;
-
-      final imported = parseResult.logs.length;
-      final skipped = parseResult.skippedRows;
-      final summary =
-          '$imported ${imported == 1 ? "Eintrag" : "Einträge"} '
-          'importiert${skipped > 0 ? ", $skipped übersprungen" : ""}.';
-      _setDataNotice(
-        _OperationNotice(title: 'Import abgeschlossen', message: summary),
-      );
-      _showMessage(summary);
-      widget.onDataChanged?.call();
+      final result = await switch (action) {
+        _DataAction.import => _importData(),
+        _DataAction.clear => _clearData(),
+        _ => _export(action),
+      };
+      if (!mounted || result == null) return;
+      setState(() => _dataNotice = result);
+      _showMessage(result.title);
     } catch (error) {
       if (!mounted) return;
-      _setDataNotice(
-        _OperationNotice(
-          title: 'Import fehlgeschlagen',
-          message: _readableError(error),
-          isError: true,
-        ),
+      final notice = _OperationNotice(
+        title: switch (action) {
+          _DataAction.import => 'Import fehlgeschlagen',
+          _DataAction.clear => 'Löschen fehlgeschlagen',
+          _ => 'Export fehlgeschlagen',
+        },
+        message: _readableError(error),
+        isError: true,
       );
+      setState(() => _dataNotice = notice);
+      _showMessage(notice.title, isError: true);
     } finally {
-      if (mounted) setState(() => _importing = false);
+      if (mounted) setState(() => _busy = null);
     }
   }
 
-  Future<void> _exportCsvToDownloads() async {
-    if (_dataOperationRunning) return;
-    setState(() {
-      _exportingCsv = true;
-      _dataNotice = null;
-    });
-
-    try {
-      final logs = await _repository.getAllLogs();
-      if (logs.isEmpty) {
-        _setDataNotice(
-          const _OperationNotice(
-            title: 'Noch keine Daten',
-            message: 'Lege zuerst einen Tankstopp an, bevor du exportierst.',
-            isError: true,
-          ),
-        );
-        return;
-      }
-
-      final buffer = StringBuffer()..writeln(FuelLog.csvHeader());
-      for (final log in logs) {
-        buffer.writeln(log.toCsvRow());
-      }
-
-      final timestamp = DateTime.now()
-          .toIso8601String()
-          .replaceAll(':', '-')
-          .substring(0, 19);
-      final filename = 'dieseldusel_$timestamp.csv';
-      final savedPath = await _storageChannel.invokeMethod<String>(
-        'saveToDownloads',
-        {'filename': filename, 'content': buffer.toString()},
-      );
-
-      if (!mounted) return;
-      final destination = savedPath?.trim().isNotEmpty == true
-          ? savedPath!
-          : 'Downloads/$filename';
-      _setDataNotice(
-        _OperationNotice(title: 'CSV gespeichert', message: destination),
-      );
-      _showMessage('CSV im Download-Ordner gespeichert');
-    } on PlatformException catch (error) {
-      if (!mounted) return;
-      _setDataNotice(
-        _OperationNotice(
-          title: 'Export fehlgeschlagen',
-          message: error.message ?? 'Android konnte die Datei nicht speichern.',
-          isError: true,
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      _setDataNotice(
-        _OperationNotice(
-          title: 'Export fehlgeschlagen',
-          message: _readableError(error),
-          isError: true,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _exportingCsv = false);
+  Future<_OperationNotice?> _importData() async {
+    final selection = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['csv', 'txt', 'xls', 'xlsx', 'json'],
+    );
+    if (!mounted || selection == null || selection.files.isEmpty) return null;
+    final file = selection.files.single;
+    final path = file.path;
+    if (path == null) {
+      throw const FileSystemException('Die Datei lässt sich nicht öffnen.');
     }
+
+    final parsed = await const ImportService().parseFile(File(path));
+    final preview = await widget.repository.previewImport(parsed.logs);
+    if (!mounted || !widget.isActive) return null;
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) =>
+          ImportPreview(filename: file.name, parsed: parsed, plan: preview),
+    );
+    if (!mounted || confirmed != true || preview.newCount == 0) return null;
+
+    final result = await widget.repository.importLogs(parsed.logs);
+    if (result.newCount > 0) await widget.onRefresh();
+    return _OperationNotice(
+      title: result.newCount == 1
+          ? '1 Eintrag ergänzt'
+          : '${result.newCount} Einträge ergänzt',
+      message: [
+        '${result.existingCount} schon vorhanden',
+        if (parsed.skippedRows > 0) '${parsed.skippedRows} ungültig',
+        if (result.incompleteCount > 0)
+          '${result.incompleteCount} ohne Auswertung',
+      ].join(' · '),
+    );
   }
 
-  Future<void> _exportJson() async {
-    if (_dataOperationRunning) return;
-    setState(() {
-      _exportingJson = true;
-      _dataNotice = null;
-    });
+  Future<_OperationNotice> _export(_DataAction action) async {
+    final logs = await widget.repository.getAllLogs();
+    if (logs.isEmpty) {
+      throw StateError('Das Fahrtenbuch ist leer.');
+    }
 
-    try {
-      final logs = await _repository.getAllLogs();
-      if (logs.isEmpty) {
-        _setDataNotice(
-          const _OperationNotice(
-            title: 'Noch keine Daten',
-            message:
-                'Lege zuerst einen Tankstopp an, bevor du ein Backup erstellst.',
-            isError: true,
-          ),
-        );
-        return;
-      }
-
+    final csv = action == _DataAction.csv;
+    final backup = csv ? LogbookBackup.csv(logs) : LogbookBackup.json(logs);
+    if (action == _DataAction.share) {
       final prefs = await SharedPreferences.getInstance();
-      final name = prefs.getString('user_name')?.trim();
-      final jsonData = jsonEncode({
-        'version': 1,
-        'exported_at': DateTime.now().toIso8601String(),
-        'entries': logs.map((log) => log.toBackupMap()).toList(),
-      });
-
-      final directory = await getTemporaryDirectory();
-      final file = File('${directory.path}/dieseldusel_backup.json');
-      await file.writeAsString(jsonData);
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(file.path)],
-          subject:
-              'DieselDusel Backup - ${name?.isNotEmpty == true ? name : "DieselDusel"}',
-        ),
+      await backup.share(prefs.getString('user_name'));
+      return const _OperationNotice(
+        title: 'Backup vorbereitet',
+        message: 'Die JSON-Datei wurde an das Teilen-Menü übergeben.',
       );
-
-      if (!mounted) return;
-      _setDataNotice(
-        const _OperationNotice(
-          title: 'Backup vorbereitet',
-          message: 'Die JSON-Datei wurde an das Teilen-Menü übergeben.',
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      _setDataNotice(
-        _OperationNotice(
-          title: 'Backup fehlgeschlagen',
-          message: _readableError(error),
-          isError: true,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _exportingJson = false);
     }
+    final path = await backup.saveToDownloads();
+    return _OperationNotice(
+      title: csv ? 'CSV gespeichert' : 'JSON-Backup gespeichert',
+      message: path,
+    );
   }
 
-  Future<void> _clearData() async {
-    if (_dataOperationRunning) return;
-
+  Future<_OperationNotice?> _clearData() async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         final scheme = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
+          scrollable: true,
           icon: Icon(Icons.delete_forever_rounded, color: scheme.error),
           title: const Text('Alle Fahrten löschen?'),
           content: const Text(
-            'Alle Fahrtenbuch-Einträge werden unwiderruflich gelöscht. '
-            'Exportiere vorher ein Backup, wenn du die Daten behalten möchtest.',
+            'Alle Einträge und gespeicherten Scan-Fotos gehen dauerhaft verloren. '
+            'CSV- und JSON-Backups enthalten keine Fotos.',
           ),
           actions: [
             TextButton(
@@ -398,35 +292,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       },
     );
-    if (confirmed != true || !mounted) return;
-
-    setState(() {
-      _clearing = true;
-      _dataNotice = null;
-    });
-    try {
-      await _repository.clearAll();
-      if (!mounted) return;
-      _setDataNotice(
-        const _OperationNotice(
-          title: 'Daten gelöscht',
-          message: 'Alle Fahrtenbuch-Einträge wurden entfernt.',
-        ),
-      );
-      _showMessage('Alle Fahrten gelöscht');
-      widget.onDataChanged?.call();
-    } catch (error) {
-      if (!mounted) return;
-      _setDataNotice(
-        _OperationNotice(
-          title: 'Löschen fehlgeschlagen',
-          message: _readableError(error),
-          isError: true,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _clearing = false);
-    }
+    if (confirmed != true || !mounted) return null;
+    await widget.repository.clearAll();
+    await widget.onRefresh();
+    return const _OperationNotice(
+      title: 'Fahrtenbuch geleert',
+      message: 'Alle Einträge wurden entfernt.',
+    );
   }
 
   Future<void> _checkForUpdate() async {
@@ -458,10 +330,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  void _setDataNotice(_OperationNotice notice) {
-    if (mounted) setState(() => _dataNotice = notice);
-  }
-
   void _showMessage(String message, {bool isError = false}) {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
@@ -479,6 +347,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   String _readableError(Object error) {
     if (error is FormatException) return error.message;
+    if (error is PlatformException) return error.message ?? error.code;
+    if (error is FileSystemException) return error.message;
+    if (error is StateError) return error.message.toString();
     if (error is UnsupportedError) return error.message ?? error.toString();
     return error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
   }
@@ -533,6 +404,86 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Widget _dataTile(
+    _DataAction action, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    return _SettingsActionTile(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
+      enabled:
+          _busy == null &&
+          (action == _DataAction.import || widget.book.logs.isNotEmpty),
+      busy: _busy == action,
+      destructive: action == _DataAction.clear,
+      onTap: () => _runDataAction(action),
+    );
+  }
+
+  Widget _buildBackups() {
+    final count = widget.book.logs.length;
+    return SettingsSection(
+      key: widget.backupKey,
+      title: 'Daten & Backup',
+      subtitle: widget.book.hasError
+          ? 'Fahrtenbuch nicht verfügbar'
+          : widget.book.isLoading
+          ? 'Fahrtenbuch wird geladen'
+          : count == 1
+          ? '1 Eintrag auf diesem Gerät'
+          : '$count Einträge auf diesem Gerät',
+      children: [
+        _dataTile(
+          _DataAction.import,
+          icon: Icons.playlist_add_rounded,
+          title: 'Daten importieren',
+          subtitle: 'Datei vor dem Import prüfen',
+        ),
+        const Divider(height: AppSpacing.lg),
+        _dataTile(
+          _DataAction.json,
+          icon: Icons.save_alt_rounded,
+          title: 'JSON-Backup speichern',
+          subtitle: 'In Downloads, ohne Fotos',
+        ),
+        const Divider(height: AppSpacing.lg),
+        _dataTile(
+          _DataAction.csv,
+          icon: Icons.table_view_outlined,
+          title: 'CSV speichern',
+          subtitle: 'In Downloads als Tabelle',
+        ),
+        const Divider(height: AppSpacing.lg),
+        _dataTile(
+          _DataAction.share,
+          icon: Icons.ios_share_rounded,
+          title: 'JSON-Backup teilen',
+          subtitle: 'Ohne Fotos und Einstellungen',
+        ),
+        if (_dataNotice case final notice?) ...[
+          const SizedBox(height: AppSpacing.md),
+          StatusBanner(
+            title: notice.title,
+            message: notice.message,
+            icon: notice.isError
+                ? Icons.error_outline_rounded
+                : Icons.check_circle_outline_rounded,
+            isError: notice.isError,
+          ),
+        ],
+        const SizedBox(height: AppSpacing.sm),
+        TextButton.icon(
+          onPressed: _showImportGuide,
+          icon: const Icon(Icons.help_outline_rounded),
+          label: const Text('Importformat ansehen'),
+        ),
+      ],
+    );
+  }
+
   Future<void> _showImportGuide() {
     return showModalBottomSheet<void>(
       context: context,
@@ -556,7 +507,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Text('Importformat', style: theme.textTheme.headlineSmall),
                   const SizedBox(height: AppSpacing.xs),
                   Text(
-                    'CSV, TXT, XLS, XLSX und DieselDusel-JSON-Backups werden unterstützt. Tabellendateien dürfen die folgenden Spaltennamen enthalten.',
+                    'Du kannst CSV, TXT, XLS, XLSX und JSON-Backups aus DieselDusel einlesen. So sieht eine Zeile in der Tabelle aus.',
                     style: theme.textTheme.bodyLarge?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -574,7 +525,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   StatusBanner(
                     title: 'Tipp',
                     message:
-                        'Dezimalwerte können mit Punkt oder Komma geschrieben werden. Ungültige Zeilen werden übersprungen und nach dem Import gemeldet.',
+                        'Dezimalzahlen dürfen einen Punkt oder ein Komma haben. In der Vorschau siehst du vor dem Speichern, welche Zeilen neu, schon vorhanden oder ungültig sind.',
                     icon: Icons.lightbulb_outline_rounded,
                   ),
                 ],
@@ -598,7 +549,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final inputsEnabled = !_isLoading && !_savingSettings;
+    final inputsEnabled = !_isLoading && _loadError == null && !_savingSettings;
 
     return Scaffold(
       body: SafeArea(
@@ -619,12 +570,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const PageIntro(
-                      eyebrow: 'App & Daten',
-                      title: 'Einstellungen',
-                      subtitle:
-                          'Passe Scan, Speicherverhalten und Backups an deinen Alltag an.',
-                    ),
+                    const PageIntro(title: 'Einstellungen'),
+                    const SizedBox(height: AppSpacing.lg),
+                    _buildBackups(),
                     if (_isLoading) ...[
                       const SizedBox(height: AppSpacing.lg),
                       const LinearProgressIndicator(),
@@ -658,6 +606,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: AppSpacing.xxl),
                     SettingsSection(
+                      key: widget.scanSettingsKey,
                       title: 'KI-Scan',
                       subtitle: 'OpenRouter-Zugang für die Belegerkennung',
                       children: [
@@ -701,17 +650,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           onFieldSubmitted: (_) => _saveSettings(),
                           decoration: const InputDecoration(
                             labelText: 'Modell-ID',
-                            hintText: _defaultModel,
+                            hintText: AiScanner.defaultModel,
                             prefixIcon: Icon(Icons.smart_toy_outlined),
-                            helperText:
-                                'Leer lassen, um das Standardmodell zu verwenden.',
+                            helperText: 'Leer lassen für das Standardmodell',
+                            helperMaxLines: 3,
                           ),
                         ),
                         const SizedBox(height: AppSpacing.md),
                         _InlineHint(
                           icon: Icons.lock_outline_rounded,
                           text:
-                              'Der Key bleibt auf diesem Gerät und wird nur für deine Scan-Anfragen verwendet.',
+                              'Beim Scan gehen die ausgewählten Bilder mit deinem API-Key an OpenRouter. Die manuelle Erfassung funktioniert offline.',
                           color: scheme.onSurfaceVariant,
                         ),
                       ],
@@ -725,7 +674,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         SwitchListTile.adaptive(
                           contentPadding: EdgeInsets.zero,
                           value: _saveScanImages,
-                          onChanged: _isLoading || _savingImagePreference
+                          onChanged: !inputsEnabled || _savingImagePreference
                               ? null
                               : _setSaveScanImages,
                           secondary: Icon(
@@ -734,7 +683,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                           title: const Text('Fotos am Eintrag behalten'),
                           subtitle: const Text(
-                            'Beleg- und Cockpitbilder bleiben für eine spätere Kontrolle verfügbar.',
+                            'Das erste Scan-Foto bleibt am Eintrag gespeichert.',
                           ),
                         ),
                         if (_savingImagePreference) ...[
@@ -765,61 +714,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: AppSpacing.xxl),
                     SettingsSection(
-                      title: 'Daten & Backup',
-                      subtitle: 'Exportieren, übertragen oder wiederherstellen',
-                      children: [
-                        _SettingsActionTile(
-                          icon: Icons.download_rounded,
-                          title: 'CSV in Downloads speichern',
-                          subtitle:
-                              'Für Tabellenprogramme und eigene Auswertungen',
-                          enabled: !_dataOperationRunning,
-                          busy: _exportingCsv,
-                          onTap: _exportCsvToDownloads,
-                        ),
-                        const Divider(height: AppSpacing.lg),
-                        _SettingsActionTile(
-                          icon: Icons.upload_file_rounded,
-                          title: 'Daten importieren',
-                          subtitle: 'CSV, TXT, XLS, XLSX oder JSON auswählen',
-                          enabled: !_dataOperationRunning,
-                          busy: _importing,
-                          onTap: _importData,
-                        ),
-                        const Divider(height: AppSpacing.lg),
-                        _SettingsActionTile(
-                          icon: Icons.ios_share_rounded,
-                          title: 'JSON-Backup teilen',
-                          subtitle:
-                              'Fahrtenbuch-Daten ohne Scan-Fotos weitergeben',
-                          enabled: !_dataOperationRunning,
-                          busy: _exportingJson,
-                          onTap: _exportJson,
-                        ),
-                        const Divider(height: AppSpacing.lg),
-                        _SettingsActionTile(
-                          icon: Icons.table_chart_outlined,
-                          title: 'Importformat ansehen',
-                          subtitle: 'Spaltennamen und eine Beispielzeile',
-                          onTap: _showImportGuide,
-                        ),
-                        if (_dataNotice != null) ...[
-                          const SizedBox(height: AppSpacing.lg),
-                          StatusBanner(
-                            title: _dataNotice!.title,
-                            message: _dataNotice!.message,
-                            icon: _dataNotice!.isError
-                                ? Icons.error_outline_rounded
-                                : Icons.check_circle_outline_rounded,
-                            isError: _dataNotice!.isError,
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.xxl),
-                    SettingsSection(
                       title: 'Über DieselDusel',
-                      subtitle: 'Version und Aktualisierungen',
+                      subtitle: AppUpdater.enabled
+                          ? 'Version und Aktualisierungen'
+                          : 'Getrennte Vorschau',
                       children: [
                         Row(
                           children: [
@@ -872,25 +770,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             value: _buildNumber,
                             icon: Icons.tag_rounded,
                           ),
-                        AppDataRow(
-                          label: 'Neueste Version',
-                          value: _lastUpdateResult?.latestVersion == null
-                              ? '–'
-                              : 'v${_lastUpdateResult!.latestVersion}',
-                          icon: Icons.new_releases_outlined,
-                        ),
-                        const SizedBox(height: AppSpacing.sm),
-                        _SettingsActionTile(
-                          icon: Icons.system_update_rounded,
-                          title: 'Nach Updates suchen',
-                          subtitle: 'Prüft das neueste Release auf GitHub',
-                          enabled: !_checkingUpdate,
-                          busy: _checkingUpdate,
-                          onTap: _checkForUpdate,
-                        ),
-                        if (_lastUpdateResult != null) ...[
-                          const SizedBox(height: AppSpacing.md),
-                          _buildUpdateStatus(),
+                        if (!AppUpdater.enabled)
+                          const StatusBanner(
+                            title: 'Vorschau',
+                            message:
+                                'Diese App verwendet ihr eigenes Fahrtenbuch. Änderungen haben keinen Einfluss auf die installierte Hauptversion.',
+                          )
+                        else ...[
+                          AppDataRow(
+                            label: 'Neueste Version',
+                            value: _lastUpdateResult?.latestVersion == null
+                                ? '–'
+                                : 'v${_lastUpdateResult!.latestVersion}',
+                            icon: Icons.new_releases_outlined,
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                          _SettingsActionTile(
+                            icon: Icons.system_update_rounded,
+                            title: 'Nach Updates suchen',
+                            subtitle: 'Prüft das neueste Release auf GitHub',
+                            enabled: !_checkingUpdate,
+                            busy: _checkingUpdate,
+                            onTap: _checkForUpdate,
+                          ),
+                          if (_lastUpdateResult != null) ...[
+                            const SizedBox(height: AppSpacing.md),
+                            _buildUpdateStatus(),
+                          ],
                         ],
                       ],
                     ),
@@ -900,14 +806,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       subtitle:
                           'Diese Aktion lässt sich nicht rückgängig machen',
                       children: [
-                        _SettingsActionTile(
+                        _dataTile(
+                          _DataAction.clear,
                           icon: Icons.delete_forever_rounded,
                           title: 'Alle Fahrten löschen',
-                          subtitle: 'Entfernt das komplette Fahrtenbuch',
-                          enabled: !_dataOperationRunning,
-                          busy: _clearing,
-                          destructive: true,
-                          onTap: _clearData,
+                          subtitle: 'Entfernt alle Einträge und Scan-Fotos',
                         ),
                       ],
                     ),

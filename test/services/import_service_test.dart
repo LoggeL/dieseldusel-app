@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:dieseldusel/models/fuel_log.dart';
 import 'package:dieseldusel/services/import_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -55,6 +57,78 @@ void main() {
     expect(log.costs, 119.75);
     expect(log.euroPerLiter, 2.019);
   });
+
+  test(
+    'CSV and v1 JSON round trips keep zeroes, repeated rows and note spacing',
+    () async {
+      final old = FuelLog(
+        id: 82,
+        date: '2024-01-19',
+        totalKm: 99999,
+        tripKm: 653.21,
+        liters: 42.375,
+        costs: 86.31,
+        euroPerLiter: 0,
+        consumptionBordcomputer: 7.15,
+        note: '  Datum und km prüfen; "alt"\r\n  ',
+        createdAt: '2024-01-19 20:05:04',
+      );
+      final logs = [
+        old,
+        old,
+        old.copyWith(liters: 0, costs: 0, consumptionBordcomputer: 0),
+        old.copyWith(tripKm: 0, clearConsumptionBordcomputer: true),
+      ];
+      final csv = await parseCsv(
+        [FuelLog.csvHeader(), ...logs.map((log) => log.toCsvRow())].join('\n'),
+      );
+      final json = await parseJson(
+        jsonEncode({
+          'version': 1,
+          'entries': logs.map((log) => log.toBackupMap()).toList(),
+        }),
+      );
+
+      for (final result in [csv, json]) {
+        expect(result.rejectedRows, isEmpty);
+        expect(
+          result.logs.map((log) => log.toCsvRow()),
+          logs.map((log) => log.toCsvRow()),
+        );
+        expect(result.logs.every((log) => log.id == null), isTrue);
+        expect(result.logs.map((log) => log.isValidForStatistics), [
+          true,
+          true,
+          false,
+          false,
+        ]);
+      }
+      expect(json.logs.every((log) => log.createdAt == old.createdAt), isTrue);
+    },
+  );
+
+  test('keeps content following unescaped separators in old notes', () async {
+    final result = await parseCsv(
+      '\ufeff${FuelLog.csvHeader()}\n'
+      '2024-01-19;12000;610.9;44.333;85.56;0;7.1;Notiz;hier;weiter,,,,,,,,,,,,,,,,,\n',
+    );
+    expect(result.logs.single.note, 'Notiz;hier;weiter,,,,,,,,,,,,,,,,,');
+  });
+
+  test(
+    'negative, empty and non-finite readings are never restored as zero',
+    () async {
+      final result = await parseCsv(
+        '${FuelLog.csvHeader()}\n'
+        '2024-01-19;12000;610.9;-1;0;0;7.1;Negativ\n'
+        '2024-01-19;12000;610.9;;0;0;7.1;Leer\n'
+        '2024-01-19;12000;610.9;NaN;0;0;7.1;Keine Zahl\n'
+        '2024-01-19;12000;610.9;0;0;0;7.1;Null\n',
+      );
+      expect(result.rejectedRows.map((row) => row.rowNumber), [2, 3, 4]);
+      expect(result.logs.single.note, 'Null');
+    },
+  );
 
   test('does not multiply an integral decimal odometer value', () async {
     final result = await parseCsv(

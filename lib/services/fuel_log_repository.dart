@@ -1,4 +1,5 @@
 import '../models/fuel_log.dart';
+import '../models/import_plan.dart';
 import 'database.dart';
 import 'image_storage_service.dart';
 
@@ -28,6 +29,14 @@ class FuelLogRepository {
 
   Future<List<int>> insertLogs(Iterable<FuelLog> logs) {
     return databaseService.insertLogs(logs);
+  }
+
+  Future<ImportPlan> previewImport(Iterable<FuelLog> logs) async {
+    return ImportPlan.compare(stored: await getAllLogs(), incoming: logs);
+  }
+
+  Future<ImportPlan> importLogs(Iterable<FuelLog> logs) {
+    return databaseService.importLogs(logs);
   }
 
   Future<int> updateLog(FuelLog log) => databaseService.updateLog(log);

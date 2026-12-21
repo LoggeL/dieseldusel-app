@@ -1,7 +1,7 @@
 name: dieseldusel
 description: "DieselDusel - Fahrtenbuch App"
 publish_to: 'none'
-version: 1.10.3+34
+version: 1.11.0+35
 
 environment:
   sdk: ^3.9.0

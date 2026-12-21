@@ -1,6 +1,118 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../theme/app_theme.dart';
+
+final _metricFormats = <int, NumberFormat>{};
+
+String formatMetric(num value, int digits) => _metricFormats
+    .putIfAbsent(
+      digits,
+      () => NumberFormat.decimalPatternDigits(
+        locale: 'de_DE',
+        decimalDigits: digits,
+      ),
+    )
+    .format(value);
+
+/// Shared scroll surface. Keep controls accessible when browsing long lists,
+/// without fixing the height of the title or the search field.
+class LogbookPage extends StatelessWidget {
+  const LogbookPage({
+    super.key,
+    required this.onRefresh,
+    this.header,
+    this.controls,
+    this.children = const [],
+    this.list,
+  });
+
+  final Future<void> Function() onRefresh;
+  final Widget? header;
+  final Widget? controls;
+  final List<Widget> children;
+  final SliverList? list;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 800),
+            child: RefreshIndicator(
+              onRefresh: onRefresh,
+              child: CustomScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  const SliverToBoxAdapter(
+                    child: SizedBox(height: AppSpacing.lg),
+                  ),
+                  if (header != null)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.page,
+                        ),
+                        child: header,
+                      ),
+                    ),
+                  if (controls != null)
+                    PinnedHeaderSliver(
+                      child: ColoredBox(
+                        color: Theme.of(context).scaffoldBackgroundColor,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.page,
+                            vertical: AppSpacing.md,
+                          ),
+                          child: controls,
+                        ),
+                      ),
+                    ),
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.page,
+                    ),
+                    sliver: SliverList.list(children: children),
+                  ),
+                  if (list != null)
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.page,
+                      ),
+                      sliver: list,
+                    ),
+                  const SliverToBoxAdapter(
+                    child: SizedBox(height: AppSpacing.xxl),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class LogbookError extends StatelessWidget {
+  const LogbookError({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const StatusBanner(
+      title: 'Fahrtenbuch konnte nicht geladen werden',
+      message: 'Ziehe nach unten, um es erneut zu versuchen.',
+      icon: Icons.sync_problem_rounded,
+      isError: true,
+    );
+  }
+}
 
 class PageIntro extends StatelessWidget {
   const PageIntro({
@@ -178,65 +290,51 @@ class MetricCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = accent ?? theme.colorScheme.primary;
-    return Semantics(
-      label: '$label, $value${footer == null ? '' : ', $footer'}',
-      child: AppSurfaceCard(
-        padding: EdgeInsets.all(compact ? AppSpacing.md : AppSpacing.lg),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: compact ? 36 : 40,
-                  height: compact ? 36 : 40,
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.13),
-                    borderRadius: BorderRadius.circular(AppRadii.small),
+    return AppSurfaceCard(
+      padding: EdgeInsets.all(compact ? AppSpacing.sm : AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: color, size: compact ? 17 : 21),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  label,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
-                  child: Icon(icon, color: color, size: compact ? 19 : 21),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            SizedBox(height: compact ? AppSpacing.sm : AppSpacing.md),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                value,
-                style:
-                    (compact
-                            ? theme.textTheme.headlineSmall
-                            : theme.textTheme.headlineMedium)
-                        ?.copyWith(fontWeight: FontWeight.w800),
-              ),
-            ),
-            if (footer != null) ...[
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                footer!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
             ],
+          ),
+          SizedBox(height: compact ? AppSpacing.xs : AppSpacing.md),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style:
+                  (compact
+                          ? theme.textTheme.titleLarge
+                          : theme.textTheme.headlineMedium)
+                      ?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+            ),
+          ),
+          if (footer != null) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              footer!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -314,6 +412,7 @@ class AppEmptyState extends StatelessWidget {
     required this.title,
     required this.message,
     this.actionLabel,
+    this.actionIcon = Icons.add_rounded,
     this.onAction,
   });
 
@@ -321,6 +420,7 @@ class AppEmptyState extends StatelessWidget {
   final String title;
   final String message;
   final String? actionLabel;
+  final IconData actionIcon;
   final VoidCallback? onAction;
 
   @override
@@ -363,8 +463,8 @@ class AppEmptyState extends StatelessWidget {
                 const SizedBox(height: AppSpacing.xl),
                 FilledButton.icon(
                   onPressed: onAction,
-                  icon: const Icon(Icons.add_rounded),
-                  label: Text(actionLabel!),
+                  icon: Icon(actionIcon),
+                  label: Text(actionLabel!, textAlign: TextAlign.center),
                 ),
               ],
             ],
@@ -465,7 +565,7 @@ class AppDataRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: AppSpacing.md),
-          Flexible(
+          Expanded(
             child: Text(
               value,
               textAlign: TextAlign.end,
@@ -500,9 +600,12 @@ class SettingsSection extends StatelessWidget {
         SectionHeader(title: title, subtitle: subtitle),
         const SizedBox(height: AppSpacing.sm),
         AppSurfaceCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: children,
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
           ),
         ),
       ],
@@ -530,10 +633,13 @@ class ResponsiveMetricGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
         final possible =
-            ((constraints.maxWidth + spacing) / (minItemWidth + spacing))
+            ((constraints.maxWidth + spacing) /
+                    (minItemWidth * scale + spacing))
                 .floor();
-        final columns = possible.clamp(1, maxColumns);
+        final limit = possible.clamp(1, maxColumns);
+        final columns = limit == 3 && children.length == 4 ? 2 : limit;
         final width =
             (constraints.maxWidth - spacing * (columns - 1)) / columns;
         return Wrap(

@@ -46,7 +46,7 @@ class FuelLog {
     this.createdAt,
   });
 
-  /// Creates a log and enforces the persistence/statistics invariants.
+  /// New entries must contain complete, positive readings.
   factory FuelLog.validated({
     int? id,
     required String date,
@@ -79,10 +79,21 @@ class FuelLog {
   double? get consumptionCalculated =>
       (liters > 0 && tripKm > 0) ? liters / tripKm * 100 : null;
 
-  List<FuelLogValidationIssue> get validationIssues {
+  List<FuelLogValidationIssue> get validationIssues => _validate();
+
+  /// Older releases stored explicit zeroes for unknown readings. Restore
+  /// them verbatim, but never turn an absent or malformed value into zero.
+  List<FuelLogValidationIssue> get importIssues => _validate(restoring: true);
+
+  late final bool _validDate =
+      tryParseAppDate(date) != null && normalizeAppDate(date) == date.trim();
+
+  List<FuelLogValidationIssue> _validate({
+    bool restoring = false,
+    FuelLog? previous,
+  }) {
     final issues = <FuelLogValidationIssue>[];
-    final parsedDate = tryParseAppDate(date);
-    if (parsedDate == null || normalizeAppDate(date) != date.trim()) {
+    if (!_validDate) {
       issues.add(
         const FuelLogValidationIssue(
           'date',
@@ -90,38 +101,29 @@ class FuelLog {
         ),
       );
     }
-    if (totalKm < 0) {
-      issues.add(
-        const FuelLogValidationIssue('totalKm', 'darf nicht negativ sein'),
-      );
+
+    void checkReading(String field, num value, num? previousValue) {
+      final allowZero = restoring || previousValue == 0;
+      if (!value.isFinite || value < 0 || (!allowZero && value == 0)) {
+        issues.add(
+          FuelLogValidationIssue(
+            field,
+            allowZero ? 'muss mindestens 0 sein' : 'muss größer als 0 sein',
+          ),
+        );
+      }
     }
-    if (!tripKm.isFinite || tripKm <= 0) {
-      issues.add(
-        const FuelLogValidationIssue('tripKm', 'muss größer als 0 sein'),
-      );
-    }
-    if (!liters.isFinite || liters <= 0) {
-      issues.add(
-        const FuelLogValidationIssue('liters', 'muss größer als 0 sein'),
-      );
-    }
-    if (!costs.isFinite || costs <= 0) {
-      issues.add(
-        const FuelLogValidationIssue('costs', 'muss größer als 0 sein'),
-      );
-    }
-    if (!euroPerLiter.isFinite || euroPerLiter <= 0) {
-      issues.add(
-        const FuelLogValidationIssue('euroPerLiter', 'muss größer als 0 sein'),
-      );
-    }
-    final bordcomputer = consumptionBordcomputer;
-    if (bordcomputer != null && (!bordcomputer.isFinite || bordcomputer <= 0)) {
-      issues.add(
-        const FuelLogValidationIssue(
-          'consumptionBordcomputer',
-          'muss größer als 0 sein',
-        ),
+
+    checkReading('totalKm', totalKm, previous?.totalKm);
+    checkReading('tripKm', tripKm, previous?.tripKm);
+    checkReading('liters', liters, previous?.liters);
+    checkReading('costs', costs, previous?.costs);
+    checkReading('euroPerLiter', euroPerLiter, previous?.euroPerLiter);
+    if (consumptionBordcomputer case final reading?) {
+      checkReading(
+        'consumptionBordcomputer',
+        reading,
+        previous?.consumptionBordcomputer,
       );
     }
     return List.unmodifiable(issues);
@@ -129,12 +131,13 @@ class FuelLog {
 
   bool get isValid => validationIssues.isEmpty;
 
-  /// The same invariant is used by aggregate statistics so legacy partial
-  /// rows cannot skew numerators without contributing a valid distance.
-  bool get isValidForStatistics => isValid;
+  /// Weighted price uses total cost and volume, so missing unit prices do
+  /// not invalidate an otherwise complete stop.
+  late final bool isValidForStatistics =
+      tripKm > 0 && liters > 0 && costs > 0 && importIssues.isEmpty;
 
-  void validateOrThrow() {
-    final issues = validationIssues;
+  void validateOrThrow({FuelLog? previous}) {
+    final issues = _validate(previous: previous);
     if (issues.isNotEmpty) throw FuelLogValidationException(issues);
   }
 
@@ -159,9 +162,7 @@ class FuelLog {
   }
 
   /// Insert serialization preserves timestamps restored from a JSON backup.
-  Map<String, dynamic> toInsertMap() {
-    return {...toMap(), if (createdAt != null) 'created_at': createdAt};
-  }
+  Map<String, dynamic> toInsertMap() => toBackupMap();
 
   factory FuelLog.fromMap(Map<String, dynamic> map) {
     return FuelLog(
