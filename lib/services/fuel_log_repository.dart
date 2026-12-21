@@ -1,5 +1,7 @@
 import '../models/fuel_log.dart';
 import '../models/import_plan.dart';
+import '../models/logbook.dart';
+import '../models/scan_photo.dart';
 import 'database.dart';
 import 'image_storage_service.dart';
 
@@ -15,14 +17,41 @@ class FuelLogRepository {
        imageStorageService = imageStorageService ?? ImageStorageService();
 
   Future<int> insertLog(FuelLog log, {String? sourceImagePath}) async {
-    final id = await databaseService.insertLog(log);
-    if (sourceImagePath == null) return id;
+    if (sourceImagePath == null) return databaseService.insertLog(log);
+    return insertWithPhotos(log, [
+      ScanPhoto(PhotoKind.legacy, sourceImagePath),
+    ]);
+  }
 
+  Future<int> insertWithPhotos(FuelLog log, List<ScanPhoto> photos) {
+    if (photos.isEmpty) return insertLog(log);
+    return _withPhotos(
+      photos,
+      (save) => databaseService.insertLog(log, beforeCommit: save),
+    );
+  }
+
+  Future<int> updateWithPhotos(FuelLog log, List<ScanPhoto> photos) {
+    if (photos.isEmpty) return updateLog(log);
+    return _withPhotos(
+      photos,
+      (save) => databaseService.updateLog(log, beforeCommit: save),
+    );
+  }
+
+  Future<int> _withPhotos(
+    List<ScanPhoto> photos,
+    Future<int> Function(Future<void> Function(int) save) write,
+  ) async {
+    List<ScanPhoto> saved = const [];
     try {
-      await imageStorageService.saveImage(id, sourceImagePath);
-      return id;
+      return await write((id) async {
+        saved = await imageStorageService.savePhotos(id, photos);
+      });
     } catch (_) {
-      await databaseService.deleteLog(id);
+      // The filesystem operation may have succeeded before SQLite failed
+      // to commit (e.g. disk full).
+      await imageStorageService.rollbackPhotos(saved);
       rethrow;
     }
   }
@@ -61,6 +90,17 @@ class FuelLogRepository {
     } on Exception {
       // Keep clear-all semantics deterministic even if optional images cannot
       // be removed because external storage is temporarily unavailable.
+    }
+  }
+
+  /// Keep an inaccessible photo directory from hiding the entire logbook.
+  Future<Logbook> readLogbook() async {
+    final logs = await getAllLogs();
+    if (!logs.any((log) => log.id != null)) return Logbook(logs);
+    try {
+      return Logbook(logs, photos: await imageStorageService.index());
+    } on Exception {
+      return Logbook(logs, photoError: true);
     }
   }
 

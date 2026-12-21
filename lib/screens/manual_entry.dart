@@ -1,29 +1,33 @@
-import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/fuel_entry.dart';
 import '../models/fuel_log.dart';
+import '../models/scan_session.dart';
+import '../services/ai_scanner.dart';
 import '../services/fuel_log_repository.dart';
 import '../theme/app_theme.dart';
-import '../widgets/app_ui.dart';
+import '../widgets/entry_photos.dart';
 
 class ManualEntryScreen extends StatefulWidget {
   const ManualEntryScreen({
     super.key,
     this.existingLog,
-    this.sourceImagePath,
-    this.secondImagePath,
+    this.startWithPhotos = false,
+    this.picker,
+    this.scanner,
+    this.onOpenSettings,
     this.repository,
   });
 
   final FuelLog? existingLog;
-  final String? sourceImagePath;
-  // The second scan is only a reference during review. Storage still uses the
-  // original first image and the existing per-entry path.
-  final String? secondImagePath;
+  final bool startWithPhotos;
+  final ImagePicker? picker;
+  final AiScanner? scanner;
+  final FutureOr<void> Function()? onOpenSettings;
   final FuelLogRepository? repository;
 
   @override
@@ -43,32 +47,16 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
   };
   final _form = GlobalKey<FormState>();
   final _dateKey = GlobalKey();
-  final _images = <File>[];
+  late final _photos = ScanSession(_entry);
   bool _saving = false;
+  bool _processingPhoto = false;
   bool _submitted = false;
-  bool _datePicked = false;
 
-  bool get _fromScan => !_entry.isEditing && widget.existingLog != null;
-
-  @override
-  void initState() {
-    super.initState();
-    for (final path in [widget.sourceImagePath, widget.secondImagePath]) {
-      if (path != null) _images.add(File(path));
-    }
-    if (_entry.isEditing && _images.isEmpty) _loadSavedImage();
-  }
-
-  Future<void> _loadSavedImage() async {
-    try {
-      final image = await _repository.imageStorageService.getImage(
-        widget.existingLog!.id!,
-      );
-      if (image != null && mounted) setState(() => _images.add(image));
-    } on Exception {
-      // The row is still editable when the optional photo is unavailable.
-    }
-  }
+  bool get _hasChanges => _entry.hasChanges || _photos.hasPending;
+  bool get _canSave =>
+      !_processingPhoto &&
+      !_saving &&
+      (!_entry.isEditing || _entry.hasChanges || _photos.toSave.isNotEmpty);
 
   @override
   void dispose() {
@@ -103,20 +91,21 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
       confirmText: 'Übernehmen',
     );
     if (result != null && mounted) {
-      setState(() {
-        _entry.date = result;
-        _datePicked = true;
-      });
+      setState(() => _entry.pickDate(result));
     }
   }
 
   Future<void> _confirmDiscard() async {
-    if (_saving || !_entry.hasChanges) return;
+    if (_saving || !_hasChanges) return;
     final discard = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Änderungen verwerfen?'),
-        content: const Text('Deine Eingaben sind noch nicht gespeichert.'),
+        content: Text(
+          _photos.hasPending
+              ? 'Deine Eingaben und die neu ausgewählten Fotos sind noch nicht gespeichert.'
+              : 'Deine Eingaben sind noch nicht gespeichert.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -133,7 +122,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (!_canSave) return;
     FocusScope.of(context).unfocus();
     setState(() => _submitted = true);
     if (!_form.currentState!.validate() || _entry.date == null) {
@@ -158,15 +147,10 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
     try {
       final log = _entry.toLog();
       if (_entry.isEditing) {
-        final count = await _repository.updateLog(log);
+        final count = await _repository.updateWithPhotos(log, _photos.toSave);
         if (count != 1) throw StateError('Eintrag nicht mehr vorhanden.');
       } else {
-        String? imageToKeep;
-        if (widget.sourceImagePath case final source?) {
-          final prefs = await SharedPreferences.getInstance();
-          if (prefs.getBool('save_scan_images') == true) imageToKeep = source;
-        }
-        await _repository.insertLog(log, sourceImagePath: imageToKeep);
+        await _repository.insertWithPhotos(log, _photos.toSave);
       }
     } catch (error) {
       if (!mounted) return;
@@ -176,6 +160,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
           content: Text(
             error is StateError
                 ? error.message
+                : _photos.toSave.isNotEmpty
+                ? 'Speichern fehlgeschlagen. Prüfe den freien Speicher oder wähle die Fotos erneut aus.'
                 : 'Speichern fehlgeschlagen. Deine Eingaben bleiben im Formular.',
           ),
         ),
@@ -191,13 +177,23 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isEditing = _entry.isEditing;
+    final photosFirst = widget.startWithPhotos || isEditing;
+    final photos = EntryPhotos(
+      session: _photos,
+      storage: _repository.imageStorageService,
+      picker: widget.picker,
+      scanner: widget.scanner,
+      startWithPhotos: widget.startWithPhotos,
+      onOpenSettings: widget.onOpenSettings,
+      onChanged: (busy) => _edit(() => _processingPhoto = busy),
+    );
     final title = isEditing
         ? 'Eintrag bearbeiten'
-        : _fromScan
-        ? 'Scan prüfen'
+        : widget.startWithPhotos
+        ? 'Foto-Scan'
         : 'Tankstopp erfassen';
     return PopScope<bool>(
-      canPop: !_saving && !_entry.hasChanges,
+      canPop: !_saving && !_processingPhoto && !_hasChanges,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _confirmDiscard();
       },
@@ -213,14 +209,14 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
             child: SingleChildScrollView(
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(
-                AppSpacing.md,
+                AppSpacing.page,
                 AppSpacing.xs,
-                AppSpacing.md,
+                AppSpacing.page,
                 AppSpacing.xxl,
               ),
               child: Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
+                  constraints: const BoxConstraints(maxWidth: 680),
                   child: Form(
                     key: _form,
                     autovalidateMode: _submitted
@@ -229,111 +225,75 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (_images.isNotEmpty) ...[
-                          Row(
-                            children: [
-                              for (final (index, image) in _images.indexed) ...[
-                                if (index > 0)
-                                  const SizedBox(width: AppSpacing.sm),
-                                Expanded(child: _Photo(image: image)),
-                              ],
-                            ],
-                          ),
-                          const SizedBox(height: AppSpacing.sm),
-                        ],
-                        if (_fromScan) ...[
-                          Text(
-                            'Vergleiche die Werte mit dem Foto und ergänze leere Felder.',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
+                        if (photosFirst) ...[
+                          photos,
                           const SizedBox(height: AppSpacing.md),
                         ],
+                        _TripSummary(
+                          key: _dateKey,
+                          entry: _entry,
+                          onPickDate: _pickDate,
+                        ),
                         if (_entry.hasLegacyZeros) ...[
-                          const _Hint(
-                            text:
-                                'Dieser Eintrag enthält Nullwerte. Du kannst sie bei Bedarf ergänzen oder unverändert lassen.',
+                          const SizedBox(height: AppSpacing.sm),
+                          Text(
+                            'Gespeicherte Nullwerte bleiben erhalten, bis du sie änderst.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.secondary,
+                            ),
                           ),
-                          const SizedBox(height: AppSpacing.md),
                         ],
-                        _Group(
-                          icon: Icons.route_rounded,
+                        const _Section(
+                          icon: Icons.route_outlined,
                           title: 'Fahrt',
-                          children: [
-                            _DateField(
-                              key: _dateKey,
-                              date: _entry.date,
-                              showDefault:
-                                  _fromScan &&
-                                  widget.existingLog!.date.isEmpty &&
-                                  !_datePicked,
-                              onTap: _pickDate,
-                            ),
-                            _Pair(
-                              first: _field(EntryField.odometer),
-                              second: _field(EntryField.trip),
-                            ),
-                          ],
+                        ),
+                        _Pair(
+                          first: _field(EntryField.odometer),
+                          second: _field(EntryField.trip),
+                        ),
+                        const _Section(
+                          icon: Icons.local_gas_station_outlined,
+                          title: 'Tanken',
+                        ),
+                        _Pair(
+                          first: _field(EntryField.liters),
+                          second: _field(EntryField.costs),
                         ),
                         const SizedBox(height: AppSpacing.sm),
-                        _Group(
-                          title: 'Tankvorgang',
-                          icon: Icons.local_gas_station_rounded,
-                          children: [
-                            if (!isEditing && _entry.calculated == null)
-                              Text(
-                                'Zwei Angaben reichen. Wir berechnen die dritte.',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            _Pair(
-                              first: _field(EntryField.liters),
-                              second: _field(EntryField.costs),
-                            ),
-                            _Pair(
-                              first: _field(EntryField.price),
-                              second: _Consumption(value: _entry.consumption),
-                            ),
-                            if (_entry.calculated case final field?)
-                              Text(
-                                '${field.label} automatisch berechnet',
-                                style: theme.textTheme.labelLarge?.copyWith(
-                                  color: scheme.primary,
-                                ),
-                              )
-                            else if (_entry.canCalculate case final field?)
-                              OutlinedButton.icon(
-                                onPressed: () => _edit(_entry.calculate),
-                                icon: const Icon(Icons.calculate_outlined),
-                                label: Text('${field.label} berechnen'),
-                              ),
-                          ],
+                        _Pair(
+                          first: _field(EntryField.price),
+                          second: _Calculation(
+                            entry: _entry,
+                            onCalculate: () => _edit(_entry.calculate),
+                          ),
                         ),
-                        const SizedBox(height: AppSpacing.sm),
-                        _Group(
-                          icon: Icons.notes_rounded,
+                        const _Section(
+                          icon: Icons.edit_note_rounded,
                           title: 'Optional',
-                          children: [
-                            _field(EntryField.computer),
-                            TextFormField(
-                              initialValue: _entry.note,
-                              minLines: 1,
-                              maxLines: 6,
-                              textCapitalization: TextCapitalization.sentences,
-                              textInputAction: TextInputAction.newline,
-                              onChanged: (value) =>
-                                  setState(() => _entry.note = value),
-                              decoration: const InputDecoration(
-                                labelText: 'Notiz',
-                                hintText:
-                                    'Tankstelle, Route oder Besonderheiten',
-                                alignLabelWithHint: true,
-                              ),
-                            ),
-                          ],
                         ),
+                        _field(EntryField.computer),
+                        const SizedBox(height: AppSpacing.sm),
+                        TextFormField(
+                          initialValue: _entry.note,
+                          minLines: 1,
+                          maxLines: 6,
+                          textCapitalization: TextCapitalization.sentences,
+                          textInputAction: TextInputAction.newline,
+                          onChanged: (value) =>
+                              setState(() => _entry.note = value),
+                          decoration: const InputDecoration(
+                            labelText: 'Notiz',
+                            hintText: 'Tankstelle, Route oder Besonderheiten',
+                            alignLabelWithHint: true,
+                          ),
+                        ),
+                        if (!photosFirst) ...[
+                          const _Section(
+                            icon: Icons.photo_camera_outlined,
+                            title: 'Fotos',
+                          ),
+                          photos,
+                        ],
                       ],
                     ),
                   ),
@@ -343,23 +303,21 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
           ),
         ),
         bottomNavigationBar: Material(
-          color: scheme.surfaceContainerLow,
+          color: scheme.surface,
           child: SafeArea(
             top: false,
             minimum: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
+              horizontal: AppSpacing.page,
               vertical: AppSpacing.sm,
             ),
             child: Align(
               heightFactor: 1,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
+                constraints: const BoxConstraints(maxWidth: 680),
                 child: SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: _saving || (isEditing && !_entry.hasChanges)
-                        ? null
-                        : _save,
+                    onPressed: _canSave ? _save : null,
                     icon: _saving
                         ? const SizedBox.square(
                             dimension: 20,
@@ -384,7 +342,8 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
   }
 
   Widget _field(EntryField field) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return TextFormField(
       key: _keys[field],
       controller: _controllers[field],
@@ -394,7 +353,7 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
       textInputAction: TextInputAction.next,
       onChanged: (value) => _edit(() => _entry.change(field, value)),
       validator: (_) => _entry.error(field),
-      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+      style: theme.textTheme.titleLarge?.copyWith(
         color: _entry.calculated == field ? scheme.primary : scheme.onSurface,
         fontFeatures: const [FontFeature.tabularFigures()],
       ),
@@ -402,7 +361,9 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
         labelText: field.label,
         floatingLabelBehavior: FloatingLabelBehavior.always,
         suffixText: field.unit,
-        fillColor: scheme.surfaceContainerLow,
+        suffixStyle: theme.textTheme.labelMedium?.copyWith(
+          color: scheme.onSurfaceVariant,
+        ),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.sm,
           vertical: AppSpacing.md,
@@ -412,35 +373,23 @@ class _ManualEntryScreenState extends State<ManualEntryScreen> {
   }
 }
 
-class _Group extends StatelessWidget {
-  const _Group({
-    required this.icon,
-    required this.title,
-    required this.children,
-  });
+class _Section extends StatelessWidget {
+  const _Section({required this.icon, required this.title});
   final IconData icon;
   final String title;
-  final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return AppSurfaceCard(
-      padding: const EdgeInsets.all(AppSpacing.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.lg, bottom: AppSpacing.sm),
+      child: Row(
         children: [
-          Row(
-            children: [
-              Icon(icon, size: 21, color: theme.colorScheme.primary),
-              const SizedBox(width: AppSpacing.xs),
-              Expanded(child: Text(title, style: theme.textTheme.titleMedium)),
-            ],
-          ),
-          for (final child in children) ...[
-            const SizedBox(height: AppSpacing.md),
-            child,
-          ],
+          Icon(icon, size: 20, color: theme.colorScheme.primary),
+          const SizedBox(width: AppSpacing.xs),
+          Flexible(child: Text(title, style: theme.textTheme.titleMedium)),
+          const SizedBox(width: AppSpacing.sm),
+          const Expanded(child: Divider()),
         ],
       ),
     );
@@ -448,7 +397,8 @@ class _Group extends StatelessWidget {
 }
 
 class _Pair extends StatelessWidget {
-  const _Pair({required this.first, required this.second});
+  const _Pair({required this.first, required this.second, this.minWidth = 306});
+  final double minWidth;
   final Widget first;
   final Widget second;
 
@@ -457,12 +407,12 @@ class _Pair extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth <
-            282 * MediaQuery.textScalerOf(context).scale(1)) {
+            minWidth * MediaQuery.textScalerOf(context).scale(1)) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               first,
-              const SizedBox(height: AppSpacing.md),
+              const SizedBox(height: AppSpacing.sm),
               second,
             ],
           );
@@ -480,160 +430,78 @@ class _Pair extends StatelessWidget {
   }
 }
 
-class _DateField extends StatelessWidget {
-  const _DateField({
+class _TripSummary extends StatelessWidget {
+  const _TripSummary({
     super.key,
-    required this.date,
-    required this.onTap,
-    required this.showDefault,
+    required this.entry,
+    required this.onPickDate,
   });
-  final DateTime? date;
-  final VoidCallback onTap;
-  final bool showDefault;
+  final FuelEntry entry;
+  final VoidCallback onPickDate;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final amount = entry.consumption?.toStringAsFixed(1).replaceAll('.', ',');
+    final date = entry.date;
     return Material(
-      color: theme.colorScheme.surfaceContainerHigh,
+      color: scheme.surfaceContainerHigh,
       borderRadius: BorderRadius.circular(AppRadii.medium),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadii.medium),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.sm,
-            vertical: AppSpacing.sm,
-          ),
-          child: Row(
-            children: [
-              Icon(
-                Icons.calendar_today_outlined,
-                size: 20,
-                color: theme.colorScheme.primary,
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Text(
-                  date == null
-                      ? 'Bitte Tankdatum wählen'
-                      : '${DateFormat('dd.MM.yyyy').format(date!)}${showDefault ? ' (heute voreingestellt)' : ''}',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: date == null ? theme.colorScheme.error : null,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.sm),
+        child: _Pair(
+          minWidth: 268,
+          first: InkWell(
+            onTap: onPickDate,
+            borderRadius: BorderRadius.circular(AppRadii.small),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  entry.dateIsDefault ? 'Tankdatum · heute' : 'Tankdatum',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
-              ),
-              const SizedBox(width: AppSpacing.xs),
-              Icon(
-                Icons.edit_outlined,
-                size: 18,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Hint extends StatelessWidget {
-  const _Hint({required this.text});
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(
-          Icons.info_outline_rounded,
-          color: theme.colorScheme.secondary,
-          size: 19,
-        ),
-        const SizedBox(width: AppSpacing.xs),
-        Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
-      ],
-    );
-  }
-}
-
-class _Consumption extends StatelessWidget {
-  const _Consumption({required this.value});
-  final double? value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final amount = value?.toStringAsFixed(1).replaceAll('.', ',');
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.sm,
-        vertical: AppSpacing.xs,
-      ),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.secondary.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(AppRadii.medium),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Verbrauch',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+                const SizedBox(height: AppSpacing.xxs),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        date == null
+                            ? 'Tag wählen'
+                            : DateFormat('dd.MM.yyyy').format(date),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: date == null ? scheme.error : null,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Icon(
+                      Icons.edit_calendar_outlined,
+                      color: scheme.primary,
+                      size: 18,
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
-          Text(
-            amount == null ? 'Noch offen' : '$amount L/100 km',
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: theme.colorScheme.secondary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Photo extends StatelessWidget {
-  const _Photo({required this.image});
-  final File image;
-
-  @override
-  Widget build(BuildContext context) {
-    return AppSurfaceCard(
-      semanticLabel: 'Scan-Foto vergrößern',
-      padding: EdgeInsets.zero,
-      onTap: () => showDialog<void>(
-        context: context,
-        builder: (context) => Dialog.fullscreen(
-          child: Scaffold(
-            appBar: AppBar(title: const Text('Scan-Foto')),
-            body: InteractiveViewer(
-              minScale: 0.8,
-              maxScale: 5,
-              child: Center(child: _image(fullSize: true)),
-            ),
-          ),
-        ),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadii.medium),
-        child: SizedBox(
-          height: 112,
-          child: Stack(
-            fit: StackFit.expand,
+          second: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _image(fullSize: false),
-              const Positioned(
-                bottom: AppSpacing.xs,
-                right: AppSpacing.xs,
-                child: CircleAvatar(
-                  backgroundColor: Colors.black54,
-                  radius: 16,
-                  child: Icon(Icons.zoom_in, size: 20, color: Colors.white),
+              Text(
+                'Verbrauch',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xxs),
+              Text(
+                amount == null ? 'Noch offen' : '$amount L/100 km',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: scheme.secondary,
                 ),
               ),
             ],
@@ -642,12 +510,36 @@ class _Photo extends StatelessWidget {
       ),
     );
   }
+}
 
-  Widget _image({required bool fullSize}) => Image.file(
-    image,
-    cacheWidth: fullSize ? null : 480,
-    fit: BoxFit.contain,
-    errorBuilder: (_, _, _) =>
-        const Center(child: Text('Foto nicht verfügbar')),
-  );
+class _Calculation extends StatelessWidget {
+  const _Calculation({required this.entry, required this.onCalculate});
+  final FuelEntry entry;
+  final VoidCallback onCalculate;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    if (entry.canCalculate case final target?) {
+      return OutlinedButton(
+        onPressed: onCalculate,
+        child: Text('${target.label} berechnen', textAlign: TextAlign.center),
+      );
+    }
+    final calculated = entry.calculated;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+      child: Text(
+        calculated != null
+            ? '${calculated.label} automatisch berechnet'
+            : entry.isEditing
+            ? 'Ändere nur die Werte, die du korrigieren möchtest.'
+            : 'Zwei Angaben reichen. Die dritte wird berechnet.',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: calculated != null ? scheme.primary : scheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
 }

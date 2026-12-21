@@ -4,16 +4,21 @@ import 'fuel_log.dart';
 /// and the multiplicity of identical entries are both significant.
 class ImportPlan {
   final List<FuelLog> additions;
-  final int existingCount;
+
+  /// Stored counterpart of each incoming row, in file order. Null means
+  /// this copy is missing. ZIP restores use this to attach photos even
+  /// when an earlier CSV import assigned different IDs.
+  final List<FuelLog?> matches;
   final int incompleteCount;
   final int duplicateCount;
   final int conflictCount;
 
   int get newCount => additions.length;
+  int get existingCount => matches.length - newCount;
 
   const ImportPlan._({
     required this.additions,
-    required this.existingCount,
+    required this.matches,
     required this.incompleteCount,
     required this.duplicateCount,
     required this.conflictCount,
@@ -23,24 +28,23 @@ class ImportPlan {
     required Iterable<FuelLog> stored,
     required Iterable<FuelLog> incoming,
   }) {
-    final remaining = <_Content, int>{};
-    final timestamps = <(_Content, String), int>{};
+    final remaining = <_Content, Map<String?, List<FuelLog>>>{};
     final variants = <(String, int), Set<_Content>>{};
     for (final log in stored) {
       final key = _content(log);
-      remaining[key] = (remaining[key] ?? 0) + 1;
-      if (log.createdAt case final time?) {
-        final stamp = (key, time);
-        timestamps[stamp] = (timestamps[stamp] ?? 0) + 1;
-      }
+      final byTime = remaining[key] ??= {};
+      (byTime[log.createdAt] ??= []).add(log);
       (variants[(log.date, log.totalKm)] ??= {}).add(key);
     }
 
+    final rows = incoming.toList(growable: false);
+    final matches = List<FuelLog?>.filled(rows.length, null);
     final seen = <_Content>{};
-    final pending = <FuelLog>[];
-    var existing = 0;
     var duplicates = 0;
-    for (final log in incoming) {
+    // Both sides are newest first. Match oldest copies first so any new
+    // copies inserted with higher local IDs remain in the same order.
+    for (var index = rows.length - 1; index >= 0; index--) {
+      final log = rows[index];
       final issues = log.importIssues;
       if (issues.isNotEmpty) throw FuelLogValidationException(issues);
 
@@ -49,24 +53,48 @@ class ImportPlan {
       // When only one of two identical JSON copies exists, keep the missing
       // copy's timestamp. A timestamp alone never causes an extra insert.
       final time = log.createdAt;
-      if (time != null && _consume(timestamps, (key, time))) {
-        _consume(remaining, key);
-        existing++;
-      } else {
-        pending.add(log);
+      if (time != null) {
+        matches[index] = _take(remaining[key], time);
+      }
+    }
+
+    for (var index = rows.length - 1; index >= 0; index--) {
+      if (matches[index] != null) continue;
+      final byTime = remaining[_content(rows[index])];
+      if (byTime != null && byTime.isNotEmpty) {
+        matches[index] = _take(byTime, byTime.keys.last);
+      }
+    }
+
+    // CSV omits timestamps, while newly restored ZIP copies retain them.
+    // Keep ties stable across the next restore by pairing indistinguishable
+    // rows in local ID order. New copies receive the highest IDs.
+    if (duplicates > 0) {
+      final groups = <(_Content, String?), List<int>>{};
+      for (final (index, log) in rows.indexed) {
+        (groups[(_content(log), log.createdAt)] ??= []).add(index);
+      }
+      for (final group in groups.values) {
+        if (group.length == 1) continue;
+        final copies = group.map((i) => matches[i]).toList()
+          ..sort((a, b) {
+            if (a == null || b == null) {
+              return a == b ? 0 : (a == null ? -1 : 1);
+            }
+            return (b.id ?? 0).compareTo(a.id ?? 0);
+          });
+        for (final (i, index) in group.indexed) {
+          matches[index] = copies[i];
+        }
       }
     }
 
     final additions = <FuelLog>[];
     var incomplete = 0;
     var conflicts = 0;
-    for (final log in pending) {
+    for (final (index, log) in rows.indexed) {
+      if (matches[index] != null) continue;
       final key = _content(log);
-      if (_consume(remaining, key)) {
-        existing++;
-        continue;
-      }
-
       final atOdometer = variants[(log.date, log.totalKm)] ??= {};
       atOdometer.add(key);
       if (atOdometer.length > 1) conflicts++;
@@ -75,7 +103,7 @@ class ImportPlan {
     }
     return ImportPlan._(
       additions: List.unmodifiable(additions),
-      existingCount: existing,
+      matches: List.unmodifiable(matches),
       incompleteCount: incomplete,
       duplicateCount: duplicates,
       conflictCount: conflicts,
@@ -83,11 +111,12 @@ class ImportPlan {
   }
 }
 
-bool _consume<K>(Map<K, int> counts, K key) {
-  final available = counts[key] ?? 0;
-  if (available == 0) return false;
-  counts[key] = available - 1;
-  return true;
+FuelLog? _take(Map<String?, List<FuelLog>>? byTime, String? time) {
+  final copies = byTime?[time];
+  if (copies == null) return null;
+  final log = copies.removeLast();
+  if (copies.isEmpty) byTime!.remove(time);
+  return log;
 }
 
 // Use the eight lossless export fields. Local row IDs and creation timestamps

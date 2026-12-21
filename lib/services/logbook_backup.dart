@@ -8,7 +8,7 @@ import 'package:share_plus/share_plus.dart';
 import '../models/fuel_log.dart';
 
 /// Both formats include the entire logbook, including incomplete old entries.
-/// Backups never include scan files, the API key or other preferences.
+/// CSV and JSON exclude scan files. Use FullBackup for entries with photos.
 class LogbookBackup {
   const LogbookBackup._(this.filename, this.content);
 

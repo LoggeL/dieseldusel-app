@@ -54,6 +54,45 @@ class FuelEntry {
   late String note;
   DateTime? date;
   EntryField? _calculated;
+  final _scanned = <EntryField>{};
+  bool _datePicked = false;
+  bool _dateScanned = false;
+
+  bool get dateIsDefault => !isEditing && !_datePicked && !_dateScanned;
+
+  void pickDate(DateTime value) {
+    date = value;
+    _datePicked = true;
+  }
+
+  /// Replace only readings that still belong to an earlier scan of the same
+  /// type. In particular, keep corrections made while the upload was running.
+  void applyScan(
+    Iterable<EntryField> sourceFields,
+    Map<EntryField, num> values, {
+    DateTime? date,
+  }) {
+    if (isEditing) return;
+    if (sourceFields.contains(EntryField.liters)) {
+      if (!_datePicked) {
+        this.date = date ?? _initialDate;
+        _dateScanned = date != null;
+      }
+      if (_calculated case final previous?) {
+        _text[previous] = '';
+        _calculated = null;
+      }
+    }
+    for (final field in sourceFields) {
+      if (_scanned.remove(field)) _text[field] = '';
+      final value = values[field];
+      if (value != null && text(field).isEmpty) {
+        _text[field] = _format(value);
+        _scanned.add(field);
+      }
+    }
+    _fillMissing();
+  }
 
   bool get isEditing => initial?.id != null;
   EntryField? get calculated => _calculated;
@@ -108,6 +147,7 @@ class FuelEntry {
   ];
 
   void change(EntryField field, String value) {
+    _scanned.remove(field);
     _text[field] = value;
     if (!_receipt.contains(field)) return;
     if (_calculated == field) {

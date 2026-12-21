@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../models/logbook.dart';
@@ -8,6 +11,7 @@ import '../utils/app_date.dart';
 import '../widgets/app_ui.dart';
 import '../widgets/log_tile.dart';
 import '../widgets/stat_card.dart';
+import 'entry_detail.dart';
 import 'manual_entry.dart';
 import 'scan.dart';
 
@@ -26,7 +30,7 @@ class HomeScreen extends StatefulWidget {
   final Future<void> Function() onRefresh;
   final bool isActive;
   final FuelLogRepository? repository;
-  final VoidCallback? onOpenSettings;
+  final FutureOr<void> Function()? onOpenSettings;
   final VoidCallback? onOpenImport;
 
   @override
@@ -34,6 +38,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  DrivingMetric _metric = DrivingMetric.consumption;
+
   @override
   void initState() {
     super.initState();
@@ -85,7 +91,12 @@ class _HomeScreenState extends State<HomeScreen> {
               onOpenSettings: widget.onOpenSettings,
             ),
           ),
-          manual: () => _open(ManualEntryScreen(repository: widget.repository)),
+          manual: () => _open(
+            ManualEntryScreen(
+              repository: widget.repository,
+              onOpenSettings: widget.onOpenSettings,
+            ),
+          ),
         ),
         const SizedBox(height: AppSpacing.lg),
         if (book.isLoading)
@@ -97,30 +108,34 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icons.route_rounded,
             title: 'Noch kein Tankstopp',
             message:
-                'Scanne deinen Beleg oder gib die Werte von Hand ein. Ein vorhandenes Fahrtenbuch kannst du in den Einstellungen importieren.',
+                'Fotografiere deinen Beleg oder trage die Werte selbst ein. Ein vorhandenes Fahrtenbuch kannst du unter „Mehr“ importieren.',
             actionLabel: 'Daten & Backup öffnen',
             actionIcon: Icons.upload_file_rounded,
             onAction: widget.onOpenImport,
           )
         else ...[
           if (stats.validLogCount > 0) ...[
-            ConsumptionCard(book: book, recent: true),
-            const SizedBox(height: AppSpacing.sm),
-            TotalsGrid(stats: stats),
+            DrivingSummary(
+              book: book,
+              recent: true,
+              metric: _metric,
+              onChanged: (metric) => setState(() => _metric = metric),
+            ),
           ] else
             const StatusBanner(
               title: 'Noch keine Auswertung',
-              message: 'Ergänze die fehlenden Werte im Fahrtenbuch.',
+              message: 'Ergänze die fehlenden Werte im Verlauf.',
             ),
           const SizedBox(height: AppSpacing.xl),
           const SectionHeader(title: 'Letzter Tankstopp'),
-          const SizedBox(height: AppSpacing.sm),
           LogTile(
             log: logs.first,
-            imageStorage: widget.repository?.imageStorageService,
+            photos: book.photosFor(logs.first.id),
             onTap: () => _open(
-              ManualEntryScreen(
-                existingLog: logs.first,
+              EntryDetailScreen(
+                log: logs.first,
+                photos: book.photosFor(logs.first.id),
+                photoError: book.photoError,
                 repository: widget.repository,
               ),
             ),
@@ -142,36 +157,51 @@ class _DashboardHeader extends StatelessWidget {
     final logs = book.logs;
     return Row(
       children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: theme.colorScheme.primary,
-            borderRadius: BorderRadius.circular(AppRadii.medium),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(AppSpacing.sm),
+        CustomPaint(
+          painter: _DialMark(theme.colorScheme),
+          child: SizedBox.square(
+            dimension: 48,
             child: Icon(
               Icons.local_gas_station_rounded,
-              size: 28,
-              color: theme.colorScheme.onPrimary,
+              size: 23,
+              color: theme.colorScheme.primary,
             ),
           ),
         ),
-        const SizedBox(width: AppSpacing.md),
+        const SizedBox(width: AppSpacing.sm),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               FittedBox(
                 fit: BoxFit.scaleDown,
-                child: Text(
-                  AppUpdater.enabled ? 'DieselDusel' : 'DieselDusel Vorschau',
-                  style: theme.textTheme.headlineLarge,
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      const TextSpan(text: 'Diesel'),
+                      TextSpan(
+                        text: 'Dusel',
+                        style: TextStyle(color: theme.colorScheme.primary),
+                      ),
+                      if (!AppUpdater.enabled)
+                        TextSpan(
+                          text: '  Vorschau',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: theme.colorScheme.secondary,
+                          ),
+                        ),
+                    ],
+                  ),
+                  style: theme.textTheme.headlineLarge?.copyWith(
+                    letterSpacing: -1.15,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ),
               if (logs.isNotEmpty)
                 Text(
                   '${logs.length} ${logs.length == 1 ? 'Tankstopp' : 'Tankstopps'} seit ${formatAppDate(logs.last.date)}',
-                  style: theme.textTheme.bodyMedium?.copyWith(
+                  style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
@@ -181,6 +211,31 @@ class _DashboardHeader extends StatelessWidget {
       ],
     );
   }
+}
+
+class _DialMark extends CustomPainter {
+  const _DialMark(this.scheme);
+
+  final ColorScheme scheme;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    canvas.translate(center.dx, center.dy);
+    final tick = Paint()..strokeCap = StrokeCap.round;
+    for (var index = 0; index <= 18; index++) {
+      final angle = math.pi * (0.735 + 1.53 * index / 18);
+      final axis = Offset(math.cos(angle), math.sin(angle));
+      final major = index.isEven;
+      tick
+        ..color = index >= 15 ? scheme.secondary : scheme.primary
+        ..strokeWidth = major ? 2.7 : 1.6;
+      canvas.drawLine(axis * (major ? 17 : 20), axis * 23, tick);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DialMark oldDelegate) => oldDelegate.scheme != scheme;
 }
 
 class _EntryActions extends StatelessWidget {
@@ -194,10 +249,14 @@ class _EntryActions extends StatelessWidget {
     final buttons = [
       FilledButton.icon(
         onPressed: scan,
-        icon: const Icon(Icons.document_scanner_outlined),
+        icon: const Icon(Icons.document_scanner_rounded),
         label: const Text('Scannen'),
       ),
-      OutlinedButton.icon(
+      FilledButton.tonalIcon(
+        style: FilledButton.styleFrom(
+          backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+          foregroundColor: Theme.of(context).colorScheme.onSurface,
+        ),
         onPressed: manual,
         icon: const Icon(Icons.edit_note_rounded),
         label: const Text('Manuell'),

@@ -2,18 +2,18 @@ import 'package:flutter/material.dart';
 
 /// Shared visual tokens for DieselDusel's instrument-cluster design language.
 abstract final class AppColors {
-  static const ink = Color(0xFF07100B);
-  static const inkRaised = Color(0xFF0D1711);
-  static const panel = Color(0xFF131F18);
-  static const panelHigh = Color(0xFF1A2920);
-  static const line = Color(0xFF33443A);
-  static const lime = Color(0xFFC8F169);
-  static const limeSoft = Color(0xFF263A21);
-  static const amber = Color(0xFFFFB65C);
-  static const amberSoft = Color(0xFF3A2A17);
-  static const ice = Color(0xFFEAF2EA);
-  static const muted = Color(0xFFA5B2A8);
-  static const danger = Color(0xFFFF716C);
+  static const ink = Color(0xFF0B0E12);
+  static const inkRaised = Color(0xFF101419);
+  static const panel = Color(0xFF161B22);
+  static const panelHigh = Color(0xFF202730);
+  static const line = Color(0xFF414C59);
+  static const mint = Color(0xFF65F2BC);
+  static const mintSoft = Color(0xFF123D33);
+  static const amber = Color(0xFFFFBE71);
+  static const amberSoft = Color(0xFF422E19);
+  static const ice = Color(0xFFF2F5F8);
+  static const muted = Color(0xFFACB7C4);
+  static const danger = Color(0xFFFF8787);
 }
 
 abstract final class AppSpacing {
@@ -29,8 +29,8 @@ abstract final class AppSpacing {
 
 abstract final class AppRadii {
   static const small = 12.0;
-  static const medium = 18.0;
-  static const large = 24.0;
+  static const medium = 16.0;
+  static const large = 22.0;
   static const pill = 999.0;
 }
 
@@ -42,18 +42,18 @@ abstract final class AppTheme {
     final isDark = brightness == Brightness.dark;
     final scheme =
         ColorScheme.fromSeed(
-          seedColor: AppColors.lime,
+          seedColor: AppColors.mint,
           brightness: brightness,
           dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
         ).copyWith(
-          primary: isDark ? AppColors.lime : const Color(0xFF416900),
-          onPrimary: isDark ? const Color(0xFF172200) : Colors.white,
+          primary: isDark ? AppColors.mint : const Color(0xFF006B50),
+          onPrimary: isDark ? const Color(0xFF002E23) : Colors.white,
           primaryContainer: isDark
-              ? AppColors.limeSoft
-              : const Color(0xFFD9F8A2),
+              ? AppColors.mintSoft
+              : const Color(0xFFB0FAD9),
           onPrimaryContainer: isDark
-              ? const Color(0xFFDDFDA1)
-              : const Color(0xFF132100),
+              ? const Color(0xFFB3FADE)
+              : const Color(0xFF002116),
           secondary: isDark ? AppColors.amber : const Color(0xFF8B4D00),
           onSecondary: isDark ? const Color(0xFF2A1700) : Colors.white,
           secondaryContainer: isDark
@@ -62,21 +62,24 @@ abstract final class AppTheme {
           onSecondaryContainer: isDark
               ? const Color(0xFFFFDCB6)
               : const Color(0xFF2D1600),
-          surface: isDark ? AppColors.inkRaised : const Color(0xFFF7FAF4),
+          surface: isDark ? AppColors.inkRaised : const Color(0xFFF5F7FA),
           surfaceContainerLowest: isDark ? AppColors.ink : Colors.white,
           surfaceContainerLow: isDark
-              ? const Color(0xFF101A14)
-              : const Color(0xFFF1F5ED),
-          surfaceContainer: isDark ? AppColors.panel : const Color(0xFFEBF0E8),
+              ? const Color(0xFF101419)
+              : const Color(0xFFEDF2F6),
+          surfaceContainer: isDark ? AppColors.panel : const Color(0xFFE9EFF4),
           surfaceContainerHigh: isDark
               ? AppColors.panelHigh
-              : const Color(0xFFE4EAE1),
-          onSurface: isDark ? AppColors.ice : const Color(0xFF172019),
-          onSurfaceVariant: isDark ? AppColors.muted : const Color(0xFF526056),
-          outline: isDark ? AppColors.line : const Color(0xFF748177),
+              : const Color(0xFFE1E9F0),
+          surfaceContainerHighest: isDark
+              ? const Color(0xFF2C343F)
+              : const Color(0xFFD8E1EA),
+          onSurface: isDark ? AppColors.ice : const Color(0xFF131B23),
+          onSurfaceVariant: isDark ? AppColors.muted : const Color(0xFF475768),
+          outline: isDark ? AppColors.line : const Color(0xFF758396),
           outlineVariant: isDark
-              ? const Color(0xFF26342B)
-              : const Color(0xFFCDD6CE),
+              ? const Color(0xFF29313B)
+              : const Color(0xFFCACFD8),
           error: isDark ? AppColors.danger : const Color(0xFFBA1A1A),
         );
 
@@ -84,31 +87,49 @@ abstract final class AppTheme {
       useMaterial3: true,
       brightness: brightness,
       colorScheme: scheme,
-      scaffoldBackgroundColor: isDark ? AppColors.ink : const Color(0xFFF7FAF4),
+      scaffoldBackgroundColor: isDark ? AppColors.ink : const Color(0xFFF5F7FA),
       visualDensity: VisualDensity.standard,
     );
 
     final textTheme = base.textTheme.copyWith(
+      displayMedium: base.textTheme.displayMedium?.copyWith(
+        fontSize: 50,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -1.7,
+        height: 1.06,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
       displaySmall: base.textTheme.displaySmall?.copyWith(
+        fontFeatures: const [FontFeature.tabularFigures()],
         fontWeight: FontWeight.w800,
         letterSpacing: -1.4,
         height: 1.05,
       ),
       headlineLarge: base.textTheme.headlineLarge?.copyWith(
+        fontSize: 30,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.8,
         height: 1.08,
       ),
       headlineMedium: base.textTheme.headlineMedium?.copyWith(
+        fontSize: 25,
         fontWeight: FontWeight.w700,
         letterSpacing: -0.5,
       ),
       titleLarge: base.textTheme.titleLarge?.copyWith(
+        fontSize: 20,
+        fontFeatures: const [FontFeature.tabularFigures()],
         fontWeight: FontWeight.w700,
         letterSpacing: -0.25,
       ),
       titleMedium: base.textTheme.titleMedium?.copyWith(
+        letterSpacing: -0.15,
+        fontFeatures: const [FontFeature.tabularFigures()],
         fontWeight: FontWeight.w700,
+      ),
+      labelSmall: base.textTheme.labelSmall?.copyWith(
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.35,
       ),
       labelLarge: base.textTheme.labelLarge?.copyWith(
         fontWeight: FontWeight.w700,
@@ -122,12 +143,12 @@ abstract final class AppTheme {
     return base.copyWith(
       textTheme: textTheme,
       appBarTheme: AppBarTheme(
-        backgroundColor: Colors.transparent,
+        backgroundColor: base.scaffoldBackgroundColor,
         foregroundColor: scheme.onSurface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        toolbarHeight: 72,
+        toolbarHeight: 64,
         titleSpacing: AppSpacing.page,
         titleTextStyle: textTheme.headlineMedium?.copyWith(
           color: scheme.onSurface,
@@ -145,7 +166,7 @@ abstract final class AppTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 78,
+        height: 72,
         elevation: 0,
         backgroundColor: scheme.surfaceContainerLow,
         surfaceTintColor: Colors.transparent,
@@ -155,7 +176,7 @@ abstract final class AppTheme {
         ),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           return IconThemeData(
-            size: 25,
+            size: 24,
             color: states.contains(WidgetState.selected)
                 ? scheme.primary
                 : scheme.onSurfaceVariant,
@@ -167,17 +188,25 @@ abstract final class AppTheme {
                 ? FontWeight.w800
                 : FontWeight.w600,
             color: states.contains(WidgetState.selected)
-                ? scheme.onSurface
+                ? scheme.primary
                 : scheme.onSurfaceVariant,
           );
         }),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: scheme.surfaceContainer,
+        selectedColor: scheme.primaryContainer,
+        checkmarkColor: scheme.primary,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        side: BorderSide(color: scheme.outlineVariant),
+        labelStyle: textTheme.labelLarge,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: scheme.surfaceContainer,
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: 18,
-          vertical: 17,
+          horizontal: 16,
+          vertical: 15,
         ),
         prefixIconColor: scheme.onSurfaceVariant,
         suffixIconColor: scheme.onSurfaceVariant,
@@ -203,8 +232,8 @@ abstract final class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(48, 54),
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 15),
+          minimumSize: const Size(48, 52),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppRadii.medium),
           ),
@@ -214,7 +243,7 @@ abstract final class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(48, 52),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           side: BorderSide(color: scheme.outline),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppRadii.medium),

@@ -72,10 +72,19 @@ class DatabaseService {
     );
   }
 
-  Future<int> insertLog(FuelLog log) async {
+  /// Keep an insert pending until any associated photos are in place.
+  Future<int> insertLog(
+    FuelLog log, {
+    Future<void> Function(int id)? beforeCommit,
+  }) async {
     log.validateOrThrow();
     final db = await database;
-    return await db.insert('fuel_logs', log.toInsertMap());
+    if (beforeCommit == null) return db.insert('fuel_logs', log.toInsertMap());
+    return db.transaction((transaction) async {
+      final id = await transaction.insert('fuel_logs', log.toInsertMap());
+      await beforeCommit(id);
+      return id;
+    });
   }
 
   /// Atomically inserts a set of validated logs.
@@ -128,7 +137,10 @@ class DatabaseService {
     });
   }
 
-  Future<int> updateLog(FuelLog log) async {
+  Future<int> updateLog(
+    FuelLog log, {
+    Future<void> Function(int id)? beforeCommit,
+  }) async {
     if (log.id == null) {
       throw ArgumentError.value(log.id, 'log.id', 'darf nicht null sein');
     }
@@ -143,12 +155,14 @@ class DatabaseService {
       );
       if (rows.isEmpty) return 0;
       log.validateOrThrow(previous: FuelLog.fromMap(rows.single));
-      return transaction.update(
+      final updated = await transaction.update(
         'fuel_logs',
         log.toMap()..remove('id'),
         where: 'id = ?',
         whereArgs: [log.id],
       );
+      if (updated > 0) await beforeCommit?.call(log.id!);
+      return updated;
     });
   }
 

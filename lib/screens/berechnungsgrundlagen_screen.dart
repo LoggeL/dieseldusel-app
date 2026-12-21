@@ -57,11 +57,20 @@ class BerechnungsgrundlagenScreen extends StatelessWidget {
               description:
                   'Für den Preis pro Liter reichen Betrag und Tankmenge. Fehlt bei einem älteren Eintrag der Literpreis, zählt die Tankfüllung trotzdem mit.',
             ),
+            SizedBox(height: AppSpacing.sm),
+            _CalculationCard(
+              number: '05',
+              icon: Icons.payments_outlined,
+              title: 'Kosten je 100 km',
+              formula: 'Summe Kosten ÷ Summe Trip-km × 100',
+              description:
+                  'Der Wert zeigt die Kraftstoffkosten pro 100 gefahrene Kilometer. Für die Kurve zählt jede Tankfüllung einzeln, für Monate und Jahre jeweils der ganze Zeitraum.',
+            ),
             SizedBox(height: AppSpacing.lg),
             StatusBanner(
               title: 'Einträge ohne Statistik',
               message:
-                  'Fehlen Strecke, Tankmenge oder Kosten, bleibt der Eintrag im Fahrtenbuch. Mit dem Filter „Ohne Statistik“ kannst du solche Einträge finden und ergänzen.',
+                  'Fehlen Strecke, Tankmenge oder Kosten, bleibt der Eintrag im Verlauf. Mit dem Filter „Ohne Statistik“ kannst du solche Einträge finden und ergänzen.',
               icon: Icons.verified_outlined,
             ),
           ],

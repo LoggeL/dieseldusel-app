@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'models/logbook.dart';
 import 'screens/history.dart';
 import 'screens/home.dart';
+import 'screens/scan_settings.dart';
 import 'screens/settings.dart';
 import 'screens/statistics.dart';
 import 'services/fuel_log_repository.dart';
@@ -20,6 +22,8 @@ class DieselDuselApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'DieselDusel',
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: const [Locale('de', 'DE')],
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
@@ -40,7 +44,6 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   late final _repository = widget.repository ?? FuelLogRepository();
-  final _scanSettings = GlobalKey();
   final _backups = GlobalKey();
   Logbook _book = Logbook.loading();
   int _currentIndex = 0;
@@ -57,17 +60,24 @@ class _MainShellState extends State<MainShell> {
     final request = ++_readNumber;
     Logbook next;
     try {
-      next = Logbook(await _repository.getAllLogs());
+      next = await _repository.readLogbook();
     } catch (_) {
       next = Logbook.failed();
     }
     if (mounted && request == _readNumber) setState(() => _book = next);
   }
 
-  void _openSettings(GlobalKey section) {
+  Future<void> _openScanSettings() async {
+    await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const ScanSettings()),
+    );
+  }
+
+  void _openBackups() {
     setState(() => _currentIndex = 3);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final anchor = section.currentContext;
+      final anchor = _backups.currentContext;
       if (anchor != null && _currentIndex == 3) {
         Scrollable.ensureVisible(anchor, alignment: 0.1);
       }
@@ -79,15 +89,19 @@ class _MainShellState extends State<MainShell> {
       book: _book,
       repository: _repository,
       isActive: _currentIndex == 0,
-      onOpenSettings: () => _openSettings(_scanSettings),
-      onOpenImport: () => _openSettings(_backups),
+      onOpenSettings: _openScanSettings,
+      onOpenImport: _openBackups,
       onRefresh: _refresh,
     ),
-    HistoryScreen(book: _book, onRefresh: _refresh, repository: _repository),
+    HistoryScreen(
+      book: _book,
+      onRefresh: _refresh,
+      repository: _repository,
+      onOpenSettings: _openScanSettings,
+    ),
     StatisticsScreen(book: _book, onRefresh: _refresh),
     SettingsScreen(
       isActive: _currentIndex == 3,
-      scanSettingsKey: _scanSettings,
       backupKey: _backups,
       repository: _repository,
       book: _book,
@@ -109,7 +123,7 @@ class _MainShellState extends State<MainShell> {
         bottomNavigationBar: NavigationBar(
           selectedIndex: _currentIndex,
           labelBehavior:
-              MediaQuery.sizeOf(context).width < 380 ||
+              MediaQuery.sizeOf(context).width < 315 ||
                   MediaQuery.textScalerOf(context).scale(12) > 14
               ? NavigationDestinationLabelBehavior.onlyShowSelected
               : NavigationDestinationLabelBehavior.alwaysShow,
@@ -125,7 +139,7 @@ class _MainShellState extends State<MainShell> {
             NavigationDestination(
               icon: Icon(Icons.route_outlined),
               selectedIcon: Icon(Icons.route_rounded),
-              label: 'Fahrten',
+              label: 'Verlauf',
             ),
             NavigationDestination(
               icon: Icon(Icons.insights_outlined),
@@ -135,7 +149,7 @@ class _MainShellState extends State<MainShell> {
             NavigationDestination(
               icon: Icon(Icons.tune_outlined),
               selectedIcon: Icon(Icons.tune_rounded),
-              label: 'Einstellungen',
+              label: 'Mehr',
             ),
           ],
         ),

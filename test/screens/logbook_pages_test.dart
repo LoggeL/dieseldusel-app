@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:dieseldusel/models/fuel_log.dart';
 import 'package:dieseldusel/models/logbook.dart';
+import 'package:dieseldusel/models/scan_photo.dart';
+import 'package:dieseldusel/screens/entry_detail.dart';
+import 'package:dieseldusel/screens/manual_entry.dart';
 import 'package:dieseldusel/screens/history.dart';
 import 'package:dieseldusel/screens/home.dart';
 import 'package:dieseldusel/screens/statistics.dart';
@@ -10,15 +13,17 @@ import 'package:dieseldusel/services/fuel_log_repository.dart';
 import 'package:dieseldusel/services/image_storage_service.dart';
 import 'package:dieseldusel/theme/app_theme.dart';
 import 'package:dieseldusel/widgets/log_tile.dart';
+import 'package:dieseldusel/widgets/photo_viewer.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _NoImages extends ImageStorageService {
   _NoImages() : super.forDirectory(Directory.systemTemp);
 
   @override
-  Future<File?> getImage(int entryId) async => null;
+  Future<List<ScanPhoto>> getImages(int entryId) async => const [];
 }
 
 class _Repository extends FuelLogRepository {
@@ -59,10 +64,13 @@ Future<void> _show(
   await tester.pumpWidget(
     MaterialApp(
       theme: AppTheme.dark,
-      home: MediaQuery(
-        data: MediaQueryData(textScaler: TextScaler.linear(scale)),
-        child: screen,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
       ),
+      home: screen,
     ),
   );
   await tester.pumpAndSettle();
@@ -188,6 +196,138 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+  }
+
+  testWidgets(
+    'metric selection uses the same weighted values in period charts',
+    (tester) async {
+      final values = Logbook([
+        _sample(2).copyWith(costs: 120, liters: 60, tripKm: 1000),
+        _sample(2).copyWith(costs: 15, liters: 15, tripKm: 500),
+      ]);
+      await _show(
+        tester,
+        StatisticsScreen(book: values, onRefresh: () async {}),
+      );
+      await tester.tap(find.byTooltip('Kennzahl wählen'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Literpreis'));
+      await tester.pumpAndSettle();
+      expect(find.text('1,800'), findsOneWidget);
+      final curve = tester.widget<LineChart>(find.byType(LineChart));
+      expect(curve.data.lineBarsData.single.spots.map((point) => point.y), [
+        1,
+        2,
+      ]);
+      await tester.tap(find.text('Monate'));
+      await tester.pumpAndSettle();
+      BarChartRodData rod() => tester
+          .widget<BarChart>(find.byType(BarChart))
+          .data
+          .barGroups
+          .single
+          .barRods
+          .single;
+      expect(rod().toY, 1.8);
+      await tester.tap(find.byTooltip('Kennzahl wählen'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kosten je 100 km'));
+      await tester.pumpAndSettle();
+      expect(rod().toY, 9);
+      expect(find.text('9,00 €/100 km'), findsOneWidget);
+    },
+  );
+
+  testWidgets('year and photo filters combine and retain the correct id', (
+    tester,
+  ) async {
+    final values = Logbook(
+      [
+        _sample(3, id: 8),
+        _sample(2, id: 7).copyWith(date: '2024-02-20'),
+        _sample(1, id: 6).copyWith(date: '2024-01-20'),
+      ],
+      photos: const {
+        8: [ScanPhoto(PhotoKind.dashboard, 'test/fixtures/dashboard.jpg')],
+        7: [ScanPhoto(PhotoKind.legacy, 'test/fixtures/receipt.jpg')],
+      },
+    );
+    await _show(tester, HistoryScreen(book: values, onRefresh: () async {}));
+    await tester.tap(find.text('Mit Fotos (2)'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LogTile), findsNWidgets(2));
+    await tester.tap(find.byTooltip('Nach Jahr filtern'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2024'));
+    await tester.pumpAndSettle();
+    final selected = tester.widget<LogTile>(find.byType(LogTile));
+    expect(selected.log.id, 7);
+    expect(selected.photos.single.kind, PhotoKind.legacy);
+    await tester.tap(find.byType(PhotoThumbnail));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(find.text('Scan'), findsOneWidget);
+    expect(find.byTooltip('Nächstes Foto'), findsNothing);
+  });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('detail, zoom and edit preserve the selected stop at $scale×', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final log = _sample(3, id: 17);
+      final values = Logbook(
+        [log],
+        photos: const {
+          17: [
+            ScanPhoto(PhotoKind.dashboard, 'test/fixtures/dashboard.jpg'),
+            ScanPhoto(PhotoKind.receipt, 'test/fixtures/receipt.jpg'),
+          ],
+        },
+      );
+      final repository = _Repository();
+      var reads = 0;
+      await _show(
+        tester,
+        HistoryScreen(
+          book: values,
+          repository: repository,
+          onRefresh: () async {
+            reads++;
+          },
+        ),
+        scale: scale,
+      );
+      await tester.ensureVisible(find.text('10.03.2025'));
+      await tester.tap(find.text('10.03.2025'));
+      await tester.pumpAndSettle();
+      expect(find.byType(EntryDetailScreen), findsOneWidget);
+      expect(find.byType(PhotoThumbnail), findsNWidgets(2));
+      await tester.ensureVisible(find.byType(PhotoThumbnail).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(PhotoThumbnail).last);
+      await tester.pumpAndSettle();
+      expect(find.text('Beleg'), findsOneWidget);
+      expect(find.text('2 / 2'), findsOneWidget);
+      await tester.tap(find.byTooltip('Vergrößern'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Zoom zurücksetzen'), findsOneWidget);
+      await tester.tap(find.byTooltip('Vorheriges Foto'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cockpit'), findsOneWidget);
+      expect(find.byTooltip('Vergrößern'), findsOneWidget);
+      await tester.tap(find.byTooltip('Schließen'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Bearbeiten'));
+      await tester.pumpAndSettle();
+      final editor = tester.widget<ManualEntryScreen>(
+        find.byType(ManualEntryScreen),
+      );
+      expect(editor.existingLog, same(log));
+      expect(editor.repository, same(repository));
+      expect(reads, 0);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   testWidgets('an unreadable book is distinct from an empty one', (

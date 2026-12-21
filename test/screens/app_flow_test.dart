@@ -11,6 +11,10 @@ import 'package:dieseldusel/services/fuel_log_repository.dart';
 import 'package:dieseldusel/services/import_service.dart';
 import 'package:dieseldusel/theme/app_theme.dart';
 import 'package:dieseldusel/widgets/import_preview.dart';
+import 'package:dieseldusel/widgets/restore_preview.dart';
+import 'package:dieseldusel/services/full_backup.dart';
+import 'package:dieseldusel/screens/scan_settings.dart';
+import 'package:dieseldusel/screens/scan.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -125,6 +129,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Scannen'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Einstellungen öffnen'));
       await tester.tap(find.text('Einstellungen öffnen'));
       await tester.pumpAndSettle();
       final keyField = find.ancestor(
@@ -135,13 +140,84 @@ void main() {
       await tester.tap(keyField);
       await tester.pump();
       expect(tester.testTextInput.isVisible, isTrue);
-      await tester.tap(find.byIcon(Icons.space_dashboard_outlined));
+      expect(find.byType(ScanSettings), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(ScanScreen), findsOneWidget);
+      await tester.pageBack();
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Daten & Backup öffnen'));
       await tester.tap(find.text('Daten & Backup öffnen'));
       await tester.pumpAndSettle();
       expect(find.text('Daten importieren').hitTestable(), findsOneWidget);
       expect(repository.reads, hasLength(1));
+    },
+  );
+
+  testWidgets('photo retention defaults on and stores an explicit opt-out', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    await start(tester, MainShell(repository: repository));
+    repository.reads.single.complete([_log]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.tune_outlined));
+    await tester.pumpAndSettle();
+    final tile = find.widgetWithText(SwitchListTile, 'Scan-Fotos behalten');
+    await tester.ensureVisible(tile);
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(
+      (await SharedPreferences.getInstance()).getBool('save_scan_images'),
+      isFalse,
+    );
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    await tester.ensureVisible(find.text('Alle Fahrten löschen'));
+    await tester.tap(find.text('Alle Fahrten löschen'));
+    await tester.pumpAndSettle();
+    final delete = find.widgetWithText(FilledButton, 'Alles löschen');
+    expect(tester.widget<FilledButton>(delete).onPressed, isNull);
+    await tester.tap(find.text('Abbrechen'));
+    await tester.pumpAndSettle();
+    expect(repository.reads, hasLength(1));
+  });
+
+  testWidgets(
+    'ZIP restore can add only photos, preserve conflicts and cancel',
+    (tester) async {
+      await start(tester, const Scaffold(), scale: 2);
+      final entries = ImportPlan.compare(stored: [_log], incoming: [_log]);
+      Future<void> preview(int additions) async {
+        final result = showModalBottomSheet<bool>(
+          context: tester.element(find.byType(Scaffold)),
+          isScrollControlled: true,
+          builder: (_) => RestorePreview(
+            filename: 'backup.zip',
+            plan: FullBackupPlan(
+              entries: entries,
+              imageCount: 3,
+              newImageCount: additions,
+              conflictCount: 1,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('1 abweichendes Foto'), findsOneWidget);
+        if (additions == 0) {
+          expect(find.text('Fotos ergänzen'), findsNothing);
+          await tester.tap(find.text('Schließen'));
+        } else {
+          expect(find.text('Fotos ergänzen'), findsOneWidget);
+          await tester.tap(find.text('Fotos ergänzen'));
+        }
+        await tester.pumpAndSettle();
+        expect(await result, additions > 0);
+      }
+
+      await preview(2);
+      await preview(0);
+      expect(tester.takeException(), isNull);
     },
   );
 

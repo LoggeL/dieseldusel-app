@@ -3,6 +3,9 @@ import 'package:intl/intl.dart';
 
 import '../theme/app_theme.dart';
 
+final _liters = NumberFormat('#,##0.00#', 'de_DE');
+String formatLiters(double liters) => _liters.format(liters);
+
 final _metricFormats = <int, NumberFormat>{};
 
 String formatMetric(num value, int digits) => _metricFormats
@@ -23,6 +26,7 @@ class LogbookPage extends StatelessWidget {
     required this.onRefresh,
     this.header,
     this.controls,
+    this.controller,
     this.children = const [],
     this.list,
   });
@@ -30,6 +34,7 @@ class LogbookPage extends StatelessWidget {
   final Future<void> Function() onRefresh;
   final Widget? header;
   final Widget? controls;
+  final ScrollController? controller;
   final List<Widget> children;
   final SliverList? list;
 
@@ -45,6 +50,7 @@ class LogbookPage extends StatelessWidget {
             child: RefreshIndicator(
               onRefresh: onRefresh,
               child: CustomScrollView(
+                controller: controller,
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 physics: const AlwaysScrollableScrollPhysics(),
@@ -68,7 +74,7 @@ class LogbookPage extends StatelessWidget {
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: AppSpacing.page,
-                            vertical: AppSpacing.md,
+                            vertical: AppSpacing.sm,
                           ),
                           child: controls,
                         ),
@@ -290,53 +296,51 @@ class MetricCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = accent ?? theme.colorScheme.primary;
-    return AppSurfaceCard(
-      padding: EdgeInsets.all(compact ? AppSpacing.sm : AppSpacing.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, color: color, size: compact ? 17 : 21),
-              const SizedBox(width: AppSpacing.xs),
-              Expanded(
-                child: Text(
-                  label,
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, color: color, size: compact ? 17 : 21),
+            const SizedBox(width: AppSpacing.xs),
+            Expanded(
+              child: Text(
+                label,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
-              ),
-            ],
-          ),
-          SizedBox(height: compact ? AppSpacing.xs : AppSpacing.md),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              value,
-              style:
-                  (compact
-                          ? theme.textTheme.titleLarge
-                          : theme.textTheme.headlineMedium)
-                      ?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-            ),
-          ),
-          if (footer != null) ...[
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              footer!,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
           ],
+        ),
+        SizedBox(height: compact ? AppSpacing.xs : AppSpacing.md),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            style:
+                (compact
+                        ? theme.textTheme.titleLarge
+                        : theme.textTheme.headlineMedium)
+                    ?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+          ),
+        ),
+        if (footer != null) ...[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            footer!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
         ],
-      ),
+      ],
     );
+    return compact ? content : AppSurfaceCard(child: content);
   }
 }
 
@@ -534,16 +538,33 @@ class AppDataRow extends StatelessWidget {
     required this.value,
     this.icon,
     this.accent,
+    this.valueColor,
   });
 
   final String label;
   final String value;
   final IconData? icon;
   final Color? accent;
+  final Color? valueColor;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final name = Text(
+      label,
+      style: theme.textTheme.bodyMedium?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    );
+    final number = Text(
+      value,
+      textAlign: TextAlign.end,
+      style: theme.textTheme.bodyLarge?.copyWith(
+        color: valueColor,
+        fontWeight: FontWeight.w700,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
       child: Row(
@@ -557,21 +578,26 @@ class AppDataRow extends StatelessWidget {
             const SizedBox(width: AppSpacing.sm),
           ],
           Expanded(
-            child: Text(
-              label,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final scaled = MediaQuery.textScalerOf(context).scale(14);
+                if (constraints.maxWidth < 16 * scaled && value.length > 6) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      name,
+                      Align(alignment: Alignment.centerRight, child: number),
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: name),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(child: number),
+                  ],
+                );
+              },
             ),
           ),
         ],

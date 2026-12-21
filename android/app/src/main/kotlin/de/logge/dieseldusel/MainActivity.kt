@@ -2,6 +2,8 @@ package de.logge.dieseldusel
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Intent
+import android.provider.OpenableColumns
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
@@ -23,11 +25,15 @@ class MainActivity : FlutterActivity() {
 
     private var pendingExport: PendingExport? = null
 
+    private data class PendingBackup(val file: File, val result: MethodChannel.Result)
+    private var pendingBackup: PendingBackup? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "saveBackup" -> chooseBackupTarget(call.argument<String>("path"), result)
                     "saveToDownloads" -> {
                         val filename = call.argument<String>("filename") ?: "export.csv"
                         val content = call.argument<String>("content") ?: ""
@@ -52,6 +58,63 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    // Forward only the path over the channel. The picker lets the user choose
+    // a local folder or another document provider without a storage permission.
+    private fun chooseBackupTarget(path: String?, result: MethodChannel.Result) {
+        if (pendingBackup != null) {
+            result.error("EXPORT_BUSY", "Ein Backup läuft bereits.", null)
+            return
+        }
+        try {
+            val file = File(requireNotNull(path)).canonicalFile
+            require(file.isFile && file.extension == "zip" &&
+                file.path.startsWith(cacheDir.canonicalPath + File.separator))
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/zip"
+                putExtra(Intent.EXTRA_TITLE, file.name)
+            }
+            pendingBackup = PendingBackup(file, result)
+            startActivityForResult(intent, BACKUP_REQUEST)
+        } catch (error: Exception) {
+            pendingBackup = null
+            result.error("SAVE_FAILED", "Speicherort konnte nicht gewählt werden.", null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != BACKUP_REQUEST) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val export = pendingBackup ?: return
+        pendingBackup = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            export.result.success(null)
+            return
+        }
+        Thread {
+            try {
+                val source = export.file
+                val output = contentResolver.openOutputStream(uri, "w")
+                    ?: throw IOException("Speicherort nicht verfügbar.")
+                val count = output.use { out -> source.inputStream().use { it.copyTo(out) } }
+                if (count != source.length()) throw IOException("Datei unvollständig.")
+                val name = runCatching {
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                }.getOrNull()
+                runOnUiThread { export.result.success(name ?: source.name) }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    export.result.error("SAVE_FAILED",
+                        "Backup unvollständig. Prüfe den freien Speicher und versuche es erneut.", null)
+                }
+            }
+        }.start()
     }
 
     override fun onRequestPermissionsResult(
@@ -137,5 +200,6 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val STORAGE_CHANNEL = "dieseldusel/storage"
         private const val STORAGE_PERMISSION_REQUEST = 7001
+        private const val BACKUP_REQUEST = 7002
     }
 }

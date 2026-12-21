@@ -1,17 +1,42 @@
 import 'fuel_log.dart';
 import 'fuel_log_statistics.dart';
+import 'scan_photo.dart';
 
 /// One consistent, newest-first database read for all tabs. Periods are
 /// calculated only when requested and never mix different reads.
 class Logbook {
-  Logbook(Iterable<FuelLog> entries)
-    : logs = List.unmodifiable(entries),
-      isLoading = false,
+  Logbook(
+    Iterable<FuelLog> entries, {
+    Map<int, List<ScanPhoto>> photos = const {},
+    this.photoError = false,
+  }) : _photos = {
+         for (final entry in entries)
+           if (photos.containsKey(entry.id))
+             entry.id!: List<ScanPhoto>.unmodifiable(photos[entry.id]!),
+       },
+       logs = List.unmodifiable(entries),
+       isLoading = false,
+       hasError = false;
+
+  Logbook.loading()
+    : _photos = const {},
+      photoError = false,
+      logs = const [],
+      isLoading = true,
       hasError = false;
 
-  Logbook.loading() : logs = const [], isLoading = true, hasError = false;
+  Logbook.failed()
+    : _photos = const {},
+      photoError = false,
+      logs = const [],
+      isLoading = false,
+      hasError = true;
 
-  Logbook.failed() : logs = const [], isLoading = false, hasError = true;
+  final Map<int, List<ScanPhoto>> _photos;
+  final bool photoError;
+  List<ScanPhoto> photosFor(int? id) => _photos[id] ?? const [];
+  int get photoCount =>
+      _photos.values.fold(0, (n, photos) => n + photos.length);
 
   final List<FuelLog> logs;
   final bool isLoading;

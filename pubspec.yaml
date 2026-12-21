@@ -1,7 +1,7 @@
 name: dieseldusel
 description: "DieselDusel - Fahrtenbuch App"
 publish_to: 'none'
-version: 1.11.0+35
+version: 2.0.0+36
 
 environment:
   sdk: ^3.9.0
@@ -9,6 +9,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  archive: ^3.6.1
   cupertino_icons: ^1.0.9
   sqflite: ^2.4.2
   path_provider: ^2.1.5

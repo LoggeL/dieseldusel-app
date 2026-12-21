@@ -28,6 +28,7 @@ class StatisticsScreen extends StatefulWidget {
 
 class _StatisticsScreenState extends State<StatisticsScreen> {
   _StatsPeriod _period = _StatsPeriod.overall;
+  DrivingMetric _metric = DrivingMetric.consumption;
 
   @override
   Widget build(BuildContext context) {
@@ -61,6 +62,10 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         style: SegmentedButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
           minimumSize: const Size(0, 48),
+          selectedBackgroundColor: Theme.of(
+            context,
+          ).colorScheme.primaryContainer,
+          selectedForegroundColor: Theme.of(context).colorScheme.primary,
         ),
         segments: const [
           ButtonSegment(value: _StatsPeriod.overall, label: Text('Gesamt')),
@@ -77,12 +82,13 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
           ? null
           : SliverList.separated(
               itemCount: entries.length,
-              separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
+              separatorBuilder: (_, _) => const Divider(),
               itemBuilder: (_, index) {
                 final entry = entries[index];
-                return _PeriodCard(
+                return _PeriodRow(
                   label: monthly ? _monthLabel(entry.key) : entry.key,
                   data: entry.value,
+                  metric: _metric,
                 );
               },
             ),
@@ -101,24 +107,28 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         else if (book.validLogs.isEmpty)
           const StatusBanner(
             title: 'Noch keine Auswertung',
-            message: 'Ergänze die fehlenden Werte im Fahrtenbuch.',
+            message: 'Ergänze die fehlenden Werte im Verlauf.',
           )
         else ...[
-          if (overall) ...[
-            ConsumptionCard(book: book),
-            const SizedBox(height: AppSpacing.sm),
-            TotalsGrid(stats: book.stats, detailed: true),
-          ] else if (entries.isNotEmpty)
+          if (overall)
+            DrivingSummary(
+              book: book,
+              metric: _metric,
+              onChanged: (metric) => setState(() => _metric = metric),
+            )
+          else if (entries.isNotEmpty)
             _PeriodChart(
               entries: entries.take(6).toList().reversed.toList(),
               monthly: monthly,
+              metric: _metric,
+              onChanged: (metric) => setState(() => _metric = metric),
             ),
           if (ignored > 0) ...[
             const SizedBox(height: AppSpacing.md),
             Text(
               ignored == 1
-                  ? 'Ein unvollständiger Tankstopp bleibt im Fahrtenbuch und zählt hier nicht mit.'
-                  : '$ignored unvollständige Tankstopps bleiben im Fahrtenbuch und zählen hier nicht mit.',
+                  ? 'Ein unvollständiger Tankstopp ist nur im Verlauf sichtbar.'
+                  : '$ignored unvollständige Tankstopps sind nur im Verlauf sichtbar.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -135,17 +145,22 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   }
 }
 
-class _PeriodCard extends StatelessWidget {
-  const _PeriodCard({required this.label, required this.data});
+class _PeriodRow extends StatelessWidget {
+  const _PeriodRow({
+    required this.label,
+    required this.data,
+    required this.metric,
+  });
 
   final String label;
   final FuelLogStatistics data;
+  final DrivingMetric metric;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return AppSurfaceCard(
-      padding: const EdgeInsets.all(AppSpacing.md),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -156,29 +171,28 @@ class _PeriodCard extends StatelessWidget {
             children: [
               Text(label, style: theme.textTheme.titleMedium),
               Text(
-                '${formatMetric(data.averageConsumption, 1)} L/100 km',
+                '${formatMetric(metric.average(data), metric.digits)} ${metric.unit}',
                 style: theme.textTheme.titleMedium?.copyWith(
-                  color: theme.colorScheme.primary,
+                  color: metric.accent(theme.colorScheme),
                 ),
               ),
             ],
           ),
-          const Divider(height: AppSpacing.lg),
-          AppDataRow(
-            label: 'Kosten',
-            value: '${formatMetric(data.totalCosts, 2)} €',
-            icon: Icons.payments_outlined,
-            accent: theme.colorScheme.secondary,
-          ),
-          AppDataRow(
-            label: 'Strecke',
-            value: '${formatMetric(data.totalKm, 0)} km',
-            icon: Icons.route_rounded,
-          ),
-          AppDataRow(
-            label: 'Getankt',
-            value: '${formatMetric(data.totalLiters, 1)} L',
-            icon: Icons.local_gas_station_rounded,
+          const SizedBox(height: AppSpacing.xs),
+          DefaultTextStyle(
+            style: theme.textTheme.bodyMedium!.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+            child: Wrap(
+              spacing: AppSpacing.lg,
+              runSpacing: AppSpacing.xs,
+              children: [
+                Text('${formatMetric(data.totalCosts, 2)} €'),
+                Text('${formatMetric(data.totalKm, 0)} km'),
+                Text('${formatMetric(data.totalLiters, 1)} L'),
+              ],
+            ),
           ),
         ],
       ),
@@ -187,7 +201,15 @@ class _PeriodCard extends StatelessWidget {
 }
 
 class _PeriodChart extends StatelessWidget {
-  const _PeriodChart({required this.entries, required this.monthly});
+  const _PeriodChart({
+    required this.entries,
+    required this.monthly,
+    required this.metric,
+    required this.onChanged,
+  });
+
+  final DrivingMetric metric;
+  final ValueChanged<DrivingMetric> onChanged;
 
   final List<MapEntry<String, FuelLogStatistics>> entries;
   final bool monthly;
@@ -197,6 +219,7 @@ class _PeriodChart extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final scaler = MediaQuery.textScalerOf(context);
+    final accent = metric.accent(scheme);
     final axisStyle = theme.textTheme.labelSmall?.copyWith(
       color: scheme.onSurfaceVariant,
       height: 1.15,
@@ -206,11 +229,22 @@ class _PeriodChart extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Ø Verbrauch in L/100 km', style: theme.textTheme.titleMedium),
-          const SizedBox(height: AppSpacing.lg),
+          Wrap(
+            spacing: AppSpacing.md,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              MetricMenu(metric: metric, onChanged: onChanged),
+              Text(
+                metric.unit,
+                style: theme.textTheme.labelLarge?.copyWith(color: accent),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
           LayoutBuilder(
             builder: (context, constraints) {
-              final axisWidth = scaler.scale(32);
+              final axisWidth = scaler.scale(36);
               final maxBars = math.max(
                 1,
                 ((constraints.maxWidth - axisWidth) / scaler.scale(34)).floor(),
@@ -220,7 +254,7 @@ class _PeriodChart extends StatelessWidget {
                   .toList();
               return Semantics(
                 label:
-                    'Durchschnittsverbrauch pro ${monthly ? "Monat" : "Jahr"}. Werte in der Liste darunter.',
+                    'Ø ${metric.label} pro ${monthly ? "Monat" : "Jahr"}. Werte in der Liste darunter.',
                 excludeSemantics: true,
                 child: SizedBox(
                   height: 160 + scaler.scale(monthly ? 38 : 24),
@@ -242,8 +276,13 @@ class _PeriodChart extends StatelessWidget {
                             showTitles: true,
                             maxIncluded: false,
                             reservedSize: axisWidth,
-                            getTitlesWidget: (v, _) =>
-                                Text(formatMetric(v, 1), style: axisStyle),
+                            getTitlesWidget: (v, _) => Text(
+                              formatMetric(
+                                v,
+                                metric == DrivingMetric.price ? 2 : 1,
+                              ),
+                              style: axisStyle,
+                            ),
                           ),
                         ),
                         bottomTitles: AxisTitles(
@@ -276,7 +315,7 @@ class _PeriodChart extends StatelessWidget {
                           fitInsideVertically: true,
                           getTooltipColor: (_) => scheme.surfaceContainerHigh,
                           getTooltipItem: (group, _, rod, _) => BarTooltipItem(
-                            '${formatMetric(rod.toY, 2)} L/100 km',
+                            '${formatMetric(rod.toY, math.max(metric.digits, 2))} ${metric.unit}',
                             theme.textTheme.labelMedium!.copyWith(
                               color: scheme.onSurface,
                             ),
@@ -289,11 +328,11 @@ class _PeriodChart extends StatelessWidget {
                             x: index,
                             barRods: [
                               BarChartRodData(
-                                toY: entry.value.averageConsumption,
+                                toY: metric.average(entry.value),
                                 width: 22,
                                 color: index == visible.length - 1
-                                    ? scheme.primary
-                                    : scheme.primary.withValues(alpha: 0.62),
+                                    ? accent
+                                    : accent.withValues(alpha: 0.55),
                                 borderRadius: const BorderRadius.vertical(
                                   top: Radius.circular(6),
                                 ),

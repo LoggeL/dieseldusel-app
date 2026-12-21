@@ -1,5 +1,6 @@
 import 'package:dieseldusel/models/fuel_entry.dart';
 import 'package:dieseldusel/models/fuel_log.dart';
+import 'package:dieseldusel/models/scan_photo.dart';
 import 'package:dieseldusel/models/scan_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -98,62 +99,103 @@ void main() {
     },
   );
 
-  test(
-    'scans accept localized values, ignore foreign fields and prefill only read values',
-    () {
-      final session = ScanSession()
-        ..accept(ScanKind.receipt, 'receipt', {
-          'date': '03.06.2026',
-          'total_cost': '81,60',
-          'price_per_liter': '2,04',
-          'total_km': 14,
-        });
-      final partial = FuelEntry(session.toDraft());
-      expect(partial.text(EntryField.odometer), isEmpty);
-      expect(partial.text(EntryField.trip), isEmpty);
-      expect(partial.calculated, EntryField.liters);
-      expect(partial.text(EntryField.liters), '40');
-      expect(partial.toLog, throwsStateError);
-      session.accept(ScanKind.dashboard, 'dashboard', {
+  const receipt = ScanPhoto(PhotoKind.receipt, 'receipt');
+  const dash = ScanPhoto(PhotoKind.dashboard, 'dashboard');
+  const older = ScanPhoto(PhotoKind.legacy, 'legacy');
+
+  test('both image types keep their own fields, date and source paths', () {
+    final entry = FuelEntry();
+    final session = ScanSession(entry)
+      ..attach(receipt)
+      ..read(receipt, {
+        'date': '03.06.2026',
+        'total_cost': '81,60',
+        'price_per_liter': '2,04',
+        'total_km': 14,
+      });
+    expect(entry.text(EntryField.odometer), isEmpty);
+    expect(entry.text(EntryField.trip), isEmpty);
+    expect(entry.calculated, EntryField.liters);
+    expect(entry.text(EntryField.liters), '40');
+    expect(entry.toLog, throwsStateError);
+    session
+      ..attach(dash)
+      ..read(dash, {
         'date': '2000-01-01',
         'total_km': '122.123',
         'trip_km': '511,7',
         'consumption': '6,5',
       });
-      final log = FuelEntry(session.toDraft()).toLog();
-      expect(session.complete, isTrue);
-      expect(session.firstImage, 'receipt');
-      expect(session.secondImage, 'dashboard');
-      expect(log.totalKm, 122123);
-      expect(log.tripKm, 511.7);
-      expect(log.consumptionBordcomputer, 6.5);
-      expect(log.date, '2026-06-03');
-      expect(log.liters, 40);
+    final log = entry.toLog();
+    expect(session.photos, [dash, receipt]);
+    expect(session.toSave, [receipt, dash]);
+    expect(log.totalKm, 122123);
+    expect(log.tripKm, 511.7);
+    expect(log.consumptionBordcomputer, 6.5);
+    expect(log.date, '2026-06-03');
+    expect(log.liters, 40);
+  });
+
+  test(
+    'failed or late scans cannot erase photos or change corrected fields',
+    () {
+      final entry = FuelEntry();
+      final session = ScanSession(entry)
+        ..attach(dash)
+        ..read(dash, {'total_km': 33210, 'trip_km': 180})
+        ..attach(receipt)
+        ..read(receipt, {'liters': 22.0643, 'total_cost': 40.12});
+      expect(
+        () => session.read(dash, {
+          'total_km': 33210.7,
+          'trip_km': 'NaN',
+          'consumption': -6,
+          'liters': 1,
+        }),
+        throwsFormatException,
+      );
+      expect(session.toSave, [dash, receipt]);
+      expect(entry.toLog().totalKm, 33210);
+      entry.change(EntryField.trip, '182,1');
+      const retry = ScanPhoto(PhotoKind.dashboard, 'retry');
+      session
+        ..attach(retry)
+        ..read(retry, {'total_km': 33500, 'trip_km': 200})
+        ..read(dash, {'total_km': 10});
+      expect(session.toSave, [retry, receipt]);
+      expect(entry.toLog().tripKm, 182.1);
+      expect(entry.toLog().liters, 22.0643);
+      expect(entry.toLog().totalKm, 33500);
     },
   );
 
-  test('failed retries preserve prior scans and never round an odometer', () {
-    final session = ScanSession()
-      ..accept(ScanKind.dashboard, 'first', {'total_km': 33210, 'trip_km': 180})
-      ..accept(ScanKind.receipt, 'second', {
-        'liters': 22.0643,
-        'total_cost': 40.12,
-      });
-    expect(
-      () => session.accept(ScanKind.dashboard, 'retry', {
-        'total_km': 33210.7,
-        'trip_km': 'NaN',
-        'consumption': -6,
-        'liters': 1,
-      }),
-      throwsFormatException,
-    );
-    expect(session.firstImage, 'first');
-    expect(session.toDraft()!.totalKm, 33210);
-    session.accept(ScanKind.dashboard, 'retry2', {'total_km': 33500});
-    expect(session.firstImage, 'retry2');
-    expect(session.value(EntryField.trip), isNull);
-    expect(session.toDraft()!.liters, 22.0643);
-    expect(session.toDraft()!.totalKm, 33500);
+  test('receipt never overwrites a manually selected date or typed amount', () {
+    final entry = FuelEntry()
+      ..pickDate(DateTime(2026, 1, 1))
+      ..change(EntryField.costs, '80,00');
+    ScanSession(entry)
+      ..attach(receipt)
+      ..read(receipt, {'date': '2026-01-02', 'liters': 40, 'total_cost': 90});
+    expect(entry.date, DateTime(2026, 1, 1));
+    expect(entry.text(EntryField.costs), '80,00');
+    expect(entry.text(EntryField.price), '2');
+  });
+
+  test('stored images and readings are always protected on an edit', () {
+    final original = _stored();
+    final entry = FuelEntry(original);
+    final session = ScanSession(entry)
+      ..loadStored([older, dash])
+      ..attach(receipt)
+      ..read(receipt, {'date': '2026-02-01', 'total_cost': 50})
+      ..detach(PhotoKind.dashboard);
+    expect(() => session.attach(dash), throwsStateError);
+    expect(session.photos, [older, dash, receipt]);
+    expect(session.toSave, [receipt]);
+    expect(entry.toLog().toBackupMap(), original.toBackupMap());
+    session.keepPhotos = false;
+    expect(session.toSave, isEmpty);
+    session.detach(PhotoKind.receipt);
+    expect(session.photos, [older, dash]);
   });
 }

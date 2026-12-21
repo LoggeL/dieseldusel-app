@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dieseldusel/models/fuel_log.dart';
+import 'package:dieseldusel/models/scan_photo.dart';
+import 'package:dieseldusel/services/image_storage_service.dart';
+import 'package:dieseldusel/widgets/photo_viewer.dart';
 import 'package:dieseldusel/screens/manual_entry.dart';
 import 'package:dieseldusel/screens/scan.dart';
 import 'package:dieseldusel/services/ai_scanner.dart';
@@ -11,20 +15,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _Storage extends ImageStorageService {
+  _Storage(this.saved) : super.forDirectory(Directory.systemTemp);
+  final List<ScanPhoto> saved;
+  @override
+  Future<List<ScanPhoto>> getImages(int entryId) async => saved;
+}
+
 class _Repository extends FuelLogRepository {
+  _Repository([List<ScanPhoto> stored = const []])
+    : super(imageStorageService: _Storage(stored));
   final written = <FuelLog>[];
-  String? savedPhoto;
+  final newPhotos = <PhotoKind, String>{};
 
   @override
-  Future<int> updateLog(FuelLog log) async {
-    written.add(log);
-    return 1;
+  Future<int> updateWithPhotos(FuelLog log, List<ScanPhoto> photos) async {
+    expect(log.id, isNotNull);
+    return _save(log, photos);
   }
 
   @override
-  Future<int> insertLog(FuelLog log, {String? sourceImagePath}) async {
+  Future<int> insertWithPhotos(FuelLog log, List<ScanPhoto> photos) async {
+    expect(log.id, isNull);
+    return _save(log, photos);
+  }
+
+  int _save(FuelLog log, List<ScanPhoto> photos) {
     written.add(log);
-    savedPhoto = sourceImagePath;
+    for (final photo in photos) {
+      newPhotos[photo.kind] = photo.path;
+    }
     return 1;
   }
 }
@@ -62,7 +82,20 @@ class _Scanner extends AiScanner {
   };
 }
 
+class _DelayedScanner extends _Scanner {
+  final answer = Completer<Map<String, dynamic>>();
+  @override
+  Future<Map<String, dynamic>> scanDashboard(File imageFile) => answer.future;
+}
+
+class _OfflineScanner extends _Scanner {
+  @override
+  Future<Map<String, dynamic>> scanDashboard(File imageFile) async =>
+      throw const HttpException('Offline');
+}
+
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   bool? saved;
   Future<void> start(
     WidgetTester tester,
@@ -102,17 +135,33 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('open settings closes scan without reporting a saved entry', (
+  testWidgets('setup reloads scan access without losing the open form', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
     var opened = 0;
-    await start(tester, ScanScreen(onOpenSettings: () => opened++));
-    expect(find.text('Manuell erfassen'), findsOneWidget);
+    await start(
+      tester,
+      ScanScreen(
+        onOpenSettings: () async {
+          opened++;
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('openrouter_api_key', 'mock');
+        },
+      ),
+    );
+    await tester.enterText(find.byType(TextFormField).first, '90000');
+    await tester.pumpAndSettle();
+    expect(find.text('Cockpit'), findsOneWidget);
     await tester.tap(find.text('Einstellungen öffnen'));
     await tester.pumpAndSettle();
     expect(opened, 1);
-    expect(find.byType(ScanScreen), findsNothing);
+    expect(find.byType(ScanScreen), findsOneWidget);
+    expect(find.text('Einstellungen öffnen'), findsNothing);
+    expect(find.text('90000'), findsOneWidget);
+    await tester.tap(find.text('Cockpit'));
+    await tester.pumpAndSettle();
+    expect(find.text('Werte auslesen'), findsOneWidget);
     expect(saved, isNull);
   });
 
@@ -121,11 +170,8 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
     await start(tester, const ScanScreen(), scale: 2);
-    expect(find.text('Fotoscan einrichten'), findsOneWidget);
-    await tester.ensureVisible(find.text('Manuell erfassen'));
-    await tester.tap(find.text('Manuell erfassen'));
-    await tester.pumpAndSettle();
-    expect(find.text('Tankstopp erfassen'), findsOneWidget);
+    expect(find.text('Beleg'), findsOneWidget);
+    expect(find.byType(TextFormField), findsNWidgets(7));
     expect(find.text('Noch offen'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -195,69 +241,287 @@ void main() {
     },
   );
 
-  testWidgets('one photo can be completed manually without a second upload', (
+  Future<void> add(
+    WidgetTester tester,
+    String label, {
+    bool camera = false,
+  }) async {
+    await tester.ensureVisible(find.text(label));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text(camera ? 'Kamera öffnen' : 'Aus Galerie wählen'),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> enter(WidgetTester tester, List<String> numbers) async {
+    for (final (index, value) in numbers.indexed) {
+      final field = find.byType(TextFormField).at(index);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+      await tester.pumpAndSettle();
+    }
+  }
+
+  testWidgets('a photo by itself protects the draft before any text is typed', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
-    final picker = _Picker();
     final repository = _Repository();
     await start(
       tester,
-      ScanScreen(scanner: _Scanner(), picker: picker, repository: repository),
+      ScanScreen(
+        picker: _Picker(),
+        repository: repository,
+        onOpenSettings: () =>
+            fail('A pending camera image must not close the form'),
+      ),
+    );
+    await add(tester, 'Beleg');
+    expect(find.text('Einstellungen öffnen'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Weiter bearbeiten'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PhotoThumbnail), findsOneWidget);
+    expect(repository.written, isEmpty);
+    await tester.tap(find.byTooltip('Beleg aus Entwurf entfernen'));
+    await tester.pumpAndSettle();
+    expect(find.text('Einstellungen öffnen'), findsOneWidget);
+    expect(find.byType(PhotoThumbnail), findsNothing);
+  });
+
+  testWidgets(
+    'camera and gallery work locally without a key and default to keeping both',
+    (tester) async {
+      final repository = _Repository();
+      await start(
+        tester,
+        ScanScreen(picker: _Picker(), repository: repository),
+      );
+      await add(tester, 'Cockpit', camera: true);
+      await add(tester, 'Beleg');
+      expect(find.byType(PhotoThumbnail), findsNWidgets(2));
+      expect(repository.written, isEmpty);
+      await enter(tester, ['121000', '502,1', '40,01', '71,92']);
+      await tester.tap(find.text('Tankstopp speichern'));
+      await tester.pumpAndSettle();
+      expect(saved, isTrue);
+      expect(repository.newPhotos, {
+        PhotoKind.dashboard: 'test-photo-1.jpg',
+        PhotoKind.receipt: 'test-photo-2.jpg',
+      });
+    },
+  );
+
+  testWidgets('failed scan keeps a photo and leaves manual entry available', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    await start(
+      tester,
+      ScanScreen(
+        scanner: _OfflineScanner(),
+        picker: _Picker(),
+        repository: repository,
+      ),
+    );
+    await add(tester, 'Cockpit');
+    expect(find.textContaining('Offline'), findsOneWidget);
+    expect(find.byType(PhotoThumbnail), findsOneWidget);
+    await enter(tester, ['121000', '502,1', '40,01', '71,92']);
+    await tester.tap(find.text('Tankstopp speichern'));
+    await tester.pumpAndSettle();
+    expect(saved, isTrue);
+    expect(repository.newPhotos, {PhotoKind.dashboard: 'test-photo-1.jpg'});
+  });
+
+  testWidgets('cancelling never persists images or data', (tester) async {
+    final repository = _Repository();
+    await start(
+      tester,
+      ScanScreen(
+        scanner: _Scanner(),
+        picker: _Picker(),
+        repository: repository,
+      ),
+    );
+    await add(tester, 'Cockpit', camera: true);
+    expect(find.text('122123'), findsOneWidget);
+    expect(find.text('543,2'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Verwerfen'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ScanScreen), findsNothing);
+    expect(repository.written, isEmpty);
+    expect(repository.newPhotos, isEmpty);
+    expect(saved, isNull);
+  });
+
+  testWidgets('editing adds only the missing photo and retains saved data', (
+    tester,
+  ) async {
+    final original = FuelLog(
+      id: 4,
+      date: '2021-08-03',
+      totalKm: 100000,
+      tripKm: 555.298,
+      liters: 42.05672,
+      costs: 84.92,
+      euroPerLiter: 0,
+      note: 'Alt',
+    );
+    final repository = _Repository([
+      const ScanPhoto(PhotoKind.dashboard, 'existing.jpg'),
+    ]);
+    await start(
+      tester,
+      ManualEntryScreen(
+        existingLog: original,
+        repository: repository,
+        picker: _Picker(),
+        scanner: _Scanner(),
+      ),
+    );
+    expect(find.byTooltip('Cockpit aus Entwurf entfernen'), findsNothing);
+    await add(tester, 'Beleg');
+    expect(find.byType(PhotoThumbnail), findsNWidgets(2));
+    await tester.tap(find.text('Änderungen speichern'));
+    await tester.pumpAndSettle();
+    expect(saved, isTrue);
+    expect(repository.written.single.toBackupMap(), original.toBackupMap());
+    expect(repository.newPhotos, {PhotoKind.receipt: 'test-photo-1.jpg'});
+  });
+
+  Future<void> startDelayedScan(
+    WidgetTester tester,
+    _DelayedScanner scanner,
+    _Repository repository,
+  ) async {
+    await start(
+      tester,
+      ScanScreen(scanner: scanner, picker: _Picker(), repository: repository),
     );
     await tester.tap(find.text('Cockpit'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Kamera öffnen'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(find.text('Cockpit wird gelesen …'), findsOneWidget);
+  }
+
+  testWidgets(
+    'a second capture and manual corrections can finish before the first reply',
+    (tester) async {
+      final scanner = _DelayedScanner();
+      final repository = _Repository();
+      await startDelayedScan(tester, scanner, repository);
+      await tester.tap(find.text('Beleg'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.tap(find.text('Aus Galerie wählen'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.byType(PhotoThumbnail), findsNWidgets(2));
+      expect(find.text('42,0618'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField).first, '90000');
+      await tester.pump();
+      scanner.answer.complete({'total_km': 111111, 'trip_km': '512,6'});
+      await tester.pumpAndSettle();
+      expect(find.text('512,6'), findsOneWidget);
+      expect(find.text('90000'), findsOneWidget);
+      await tester.tap(find.text('Tankstopp speichern'));
+      await tester.pumpAndSettle();
+      expect(repository.written.single.totalKm, 90000);
+      expect(repository.newPhotos, {
+        PhotoKind.dashboard: 'test-photo-1.jpg',
+        PhotoKind.receipt: 'test-photo-2.jpg',
+      });
+    },
+  );
+
+  testWidgets('a late response is ignored once the user elects manual input', (
+    tester,
+  ) async {
+    final scanner = _DelayedScanner();
+    final repository = _Repository();
+    await startDelayedScan(tester, scanner, repository);
+    await tester.tap(find.text('Selbst eintragen'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Ohne zweites Foto weiter'));
+    scanner.answer.complete({'total_km': 333333, 'trip_km': 666});
     await tester.pumpAndSettle();
-    expect(find.text('122123'), findsOneWidget);
-    expect(find.text('543,2'), findsOneWidget);
-    expect(find.textContaining('heute voreingestellt'), findsOneWidget);
-    expect(picker.picked, 1);
-    expect(repository.written, isEmpty);
-    await tester.pageBack();
+    expect(find.text('333333'), findsNothing);
+    expect(find.byType(PhotoThumbnail), findsOneWidget);
+    await enter(tester, ['90000', '543,2', '50', '91']);
+    await tester.tap(find.text('Tankstopp speichern'));
     await tester.pumpAndSettle();
-    expect(find.text('Zweites Foto ergänzen?'), findsOneWidget);
+    expect(saved, isTrue);
+    expect(repository.newPhotos, {PhotoKind.dashboard: 'test-photo-1.jpg'});
   });
 
   for (final save in [false, true]) {
-    testWidgets(
-      'review before writing, return success and respect photo setting ($save)',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({'save_scan_images': save});
-        final repository = _Repository();
-        await start(
-          tester,
-          ScanScreen(
-            scanner: _Scanner(),
-            picker: _Picker(),
-            repository: repository,
-          ),
-        );
-
-        for (final label in ['Tankbeleg', 'Cockpit']) {
-          await tester.tap(find.text(label));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Aus Galerie wählen'));
-          await tester.pumpAndSettle();
-        }
-        expect(repository.written, isEmpty);
-        expect(find.text('Scan prüfen'), findsOneWidget);
-        expect(find.text('Literpreis automatisch berechnet'), findsOneWidget);
-        await tester.tap(find.text('Tankstopp speichern'));
-        await tester.pumpAndSettle();
-        final log = repository.written.single;
-        expect(log.date, '2025-01-03');
-        expect(log.totalKm, 122123);
-        expect(log.tripKm, 543.2);
-        expect(log.liters, 42.0618);
-        expect(log.euroPerLiter, 1.762);
-        expect(repository.savedPhoto, save ? 'test-photo-1.jpg' : isNull);
-        expect(find.text('Öffnen'), findsOneWidget);
-        expect(find.byType(ScanScreen), findsNothing);
-        expect(saved, isTrue);
-      },
-    );
+    testWidgets('two scans, receipt first, respect preference ($save)', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({'save_scan_images': save});
+      final repository = _Repository();
+      await start(
+        tester,
+        ScanScreen(
+          scanner: _Scanner(),
+          picker: _Picker(),
+          repository: repository,
+        ),
+      );
+      await add(tester, 'Beleg');
+      await add(tester, 'Cockpit');
+      expect(repository.written, isEmpty);
+      expect(find.text('Literpreis automatisch berechnet'), findsOneWidget);
+      await tester.tap(find.text('Tankstopp speichern'));
+      await tester.pumpAndSettle();
+      final log = repository.written.single;
+      expect(log.date, '2025-01-03');
+      expect(log.totalKm, 122123);
+      expect(log.tripKm, 543.2);
+      expect(log.liters, 42.0618);
+      expect(log.euroPerLiter, 1.762);
+      expect(
+        repository.newPhotos,
+        save
+            ? {
+                PhotoKind.receipt: 'test-photo-1.jpg',
+                PhotoKind.dashboard: 'test-photo-2.jpg',
+              }
+            : isEmpty,
+      );
+      expect(saved, isTrue);
+    });
   }
+
+  testWidgets('per-entry opt-out keeps preferences unchanged', (tester) async {
+    final repository = _Repository();
+    await start(
+      tester,
+      ScanScreen(
+        scanner: _Scanner(),
+        picker: _Picker(),
+        repository: repository,
+      ),
+    );
+    await add(tester, 'Beleg');
+    await add(tester, 'Cockpit');
+    await tester.tap(find.text('Neue Fotos lokal behalten'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Nur zur Ansicht'), findsOneWidget);
+    await tester.tap(find.text('Tankstopp speichern'));
+    await tester.pumpAndSettle();
+    expect(saved, isTrue);
+    expect(repository.newPhotos, isEmpty);
+    expect(
+      (await SharedPreferences.getInstance()).getBool('save_scan_images'),
+      isNull,
+    );
+  });
 }

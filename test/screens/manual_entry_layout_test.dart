@@ -2,8 +2,10 @@ import 'package:dieseldusel/screens/manual_entry.dart';
 import 'package:dieseldusel/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   Future<void> setViewport(
     WidgetTester tester, {
     required Size size,
