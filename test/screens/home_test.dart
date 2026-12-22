@@ -121,7 +121,7 @@ void main() {
     );
     for (final label in [
       'Aus Datei übernehmen',
-      'Vom Server wiederherstellen',
+      'Aus Backup wiederherstellen',
     ]) {
       await tester.scrollUntilVisible(
         find.text(label),

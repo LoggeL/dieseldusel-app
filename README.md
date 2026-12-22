@@ -18,13 +18,23 @@ Die **DieselDusel Vorschau** hat die eigene App-ID `de.logge.dieseldusel.preview
 
 ## Remote-Backup
 
-Unter **Mehr → Remote-Backup** verbindet sich die App mit einem WebDAV-Speicher, zum Beispiel Nextcloud, Hetzner Storage Box, Synology oder Koofr. Nach jeder Änderung lädt sie einen verschlüsselten Stand hoch. Schlägt das fehl, holt sie es bei der nächsten Änderung oder beim nächsten Start nach. Eine Sicherung bei geschlossener App gibt es nicht.
+Unter **Mehr → Remote-Backup** verbindet sich die App mit Google Drive oder einem WebDAV-Speicher, zum Beispiel Nextcloud, Hetzner Storage Box, Synology oder Koofr. Nach jeder Änderung lädt sie einen verschlüsselten Stand hoch. Schlägt das fehl, holt sie es bei der nächsten Änderung oder beim nächsten Start nach. Eine Sicherung bei geschlossener App gibt es nicht.
 
 - **Verschlüsselung:** Alle Inhalte werden auf dem Handy mit AES-256-GCM verschlüsselt. Der Schlüssel entsteht per Argon2id aus dem Backup-Passwort. Der Server sieht nur Dateigrößen, Zeitpunkte und zufällig wirkende Namen. Das Backup-Passwort wird nicht gespeichert und lässt sich nicht zurücksetzen.
 - **Ablage:** `DieselDusel/vault.json` enthält die Schlüsselparameter, `blobs/` jedes Foto einmal, `snapshots/` die Stände. Die 20 neuesten Stände und der letzte jedes Monats bleiben erhalten. Fotos werden auf dem Server nie automatisch gelöscht, weil ältere Stände sie brauchen können.
 - **Wiederherstellen:** Jeder Stand lässt sich vorab ansehen. Eingespielt werden nur fehlende Einträge und Fotos, Vorhandenes bleibt unverändert.
 - **Zugang:** Nur HTTPS. HTTP ist ausschließlich im privaten Netz erlaubt und wird angezeigt. Server-Passwort und Schlüssel liegen im verschlüsselten Speicher des Geräts. Weiterleitungen werden abgelehnt, damit die Zugangsdaten nicht an fremde Server gehen.
 - Ein leeres Fahrtenbuch wird nie automatisch gesichert.
+
+### Google Drive
+
+Die App legt in Google Drive den Ordner `DieselDusel` an und sieht nur Dateien, die sie selbst erstellt hat. Der Ordner darf umbenannt und verschoben werden.
+
+- **Ohne eigenes Passwort** genügt die Google-Anmeldung zum Wiederherstellen. Der Schlüssel liegt dann als `unlock.json` neben dem Backup. Wer Zugriff auf das Google-Konto hat, kann es lesen, theoretisch auch Google.
+- **Mit eigenem Passwort** gilt dieselbe Verschlüsselung wie auf dem eigenen Server. Vergessen lässt es sich nicht zurücksetzen.
+- **Im Browser** gilt die Anmeldung etwa eine Stunde. Danach sichert die Web-App erst nach **Bei Google anmelden** weiter.
+
+Die einmalige Registrierung bei Google beschreibt [docs/google-drive.md](docs/google-drive.md).
 
 ### Web-App und eigener Server mit Dokploy
 
@@ -34,7 +44,7 @@ Unter **Mehr → Remote-Backup** verbindet sich die App mit einem WebDAV-Speiche
 2. Für das Backup unter **Environment** `BACKUP_USER` und `BACKUP_PASSWORD` setzen. Ohne beide läuft nur die Web-App: ohne Anmeldung, gespeichert wird im Browser. Ein langes zufälliges Passwort liefert `openssl rand -hex 24`.
 3. Unter **Domains** die gewünschte Adresse auf den Dienst `dieseldusel`, Port `8080`, mit HTTPS legen und deployen.
 4. In der Handy-App **Mehr → Remote-Backup → Anderer WebDAV-Server** wählen und `https://<deine-adresse>/backup`, Benutzer und Passwort eintragen.
-5. Die Adresse im Browser öffnen, **Vom Server wiederherstellen** wählen und dieselben Zugangsdaten und das Backup-Passwort eingeben.
+5. Die Adresse im Browser öffnen, **Aus Backup wiederherstellen** wählen und dieselben Zugangsdaten und das Backup-Passwort eingeben.
 
 Der Server sieht nur verschlüsselte Dateien. Wer das Volume `backups` löscht, löscht alle Stände.
 

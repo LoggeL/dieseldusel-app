@@ -2,6 +2,12 @@
 
 Die App zeigt den Abschnitt einer Version beim Update an. Die Überschrift muss genau der Version in `pubspec.yaml` ohne Build-Nummer entsprechen.
 
+## 3.1.0
+
+- Remote-Backup jetzt auch in deinem Google Drive: anmelden genügt, ein eigener Server ist nicht mehr nötig
+- Auf einem neuen Handy meldest du dich an und holst Einträge und Fotos zurück
+- Auf Wunsch schützt ein eigenes Passwort das Backup auch vor Google
+
 ## 3.0.0
 
 - Komplett neue Oberfläche: Ein Tank zeigt deinen Verbrauch, Verlauf und Statistik sind schneller zu lesen

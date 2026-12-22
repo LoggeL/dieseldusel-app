@@ -82,6 +82,9 @@ class _ConnectedState extends State<_Connected> {
   DateTime? _listedFor;
   bool _loading = false;
 
+  /// Google wants a new sign-in before the list can be read.
+  bool _locked = false;
+
   RemoteBackupService get _remote => widget.remote;
 
   @override
@@ -113,10 +116,16 @@ class _ConnectedState extends State<_Connected> {
         setState(() {
           _snapshots = snapshots;
           _listError = null;
+          _locked = false;
         });
       }
     } on RemoteBackupException catch (error) {
-      if (mounted) setState(() => _listError = error.message);
+      if (mounted) {
+        setState(() {
+          _listError = error.message;
+          _locked = error is RemoteSignInRequired;
+        });
+      }
     } finally {
       _loading = false;
     }
@@ -125,6 +134,15 @@ class _ConnectedState extends State<_Connected> {
   void _say(String message) => ScaffoldMessenger.of(
     context,
   ).showSnackBar(SnackBar(content: Text(message)));
+
+  Future<void> _signIn() async {
+    try {
+      await _remote.signIn();
+      await _list();
+    } on RemoteBackupException catch (error) {
+      if (mounted) _say(error.message);
+    }
+  }
 
   Future<void> _backup() async {
     HapticFeedback.lightImpact();
@@ -183,8 +201,8 @@ class _ConnectedState extends State<_Connected> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Verbindung trennen?'),
-        content: const Text(
-          'Dieses Gerät sichert dann nicht mehr. Die Sicherungen auf deinem Server bleiben liegen und lassen sich mit deinem Backup-Passwort wieder öffnen.',
+        content: Text(
+          'Dieses Gerät sichert dann nicht mehr. Die Sicherungen ${_remote.state.isGoogle ? 'in deinem Google Drive' : 'auf deinem Server'} bleiben liegen und lassen sich mit ${_remote.state.hasPassphrase ? 'deinem Backup-Passwort' : 'deiner Google-Anmeldung'} wieder öffnen.',
         ),
         actions: [
           TextButton(
@@ -244,6 +262,14 @@ class _ConnectedState extends State<_Connected> {
                 ),
                 const SizedBox(height: AppSpacing.md),
               ],
+              if (_locked || state.needsSignIn) ...[
+                FilledButton.icon(
+                  onPressed: blocked ? null : _signIn,
+                  icon: const Icon(Icons.login_rounded),
+                  label: const Text('Bei Google anmelden'),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+              ],
               if (found != null) ...[
                 FilledButton.icon(
                   onPressed: blocked ? null : () => _restore(found),
@@ -256,7 +282,10 @@ class _ConnectedState extends State<_Connected> {
                 ),
                 const SizedBox(height: AppSpacing.sm),
               ],
-              if (found != null || state.phase == RemotePhase.idle)
+              if (found != null ||
+                  _locked ||
+                  state.needsSignIn ||
+                  state.phase == RemotePhase.idle)
                 OutlinedButton.icon(
                   onPressed: blocked ? null : _backup,
                   icon: const Icon(Icons.cloud_upload_outlined),
@@ -319,7 +348,7 @@ class _ConnectedState extends State<_Connected> {
               Text(
                 'Verbunden mit ${state.host ?? 'deinem Server'}'
                 '${state.user == null ? '' : ' als ${state.user}'}. '
-                'Alles wird vor dem Hochladen auf diesem Gerät verschlüsselt.'
+                '${state.hasPassphrase ? 'Alles wird vor dem Hochladen auf diesem Gerät verschlüsselt.' : 'Deine Google-Anmeldung schützt das Backup. Lösche den Ordner „DieselDusel“ in Google Drive nicht.'}'
                 '${state.insecureLocal ? ' Die Verbindung im Heimnetz läuft ohne TLS.' : ''}',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,

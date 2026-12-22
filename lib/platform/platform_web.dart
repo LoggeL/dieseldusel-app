@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' as io;
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
@@ -18,6 +19,7 @@ import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart';
 import 'package:web/web.dart' as web;
 
 import '../services/photo_optimizer.dart' show fitPhoto;
+import '../services/remote/remote_models.dart';
 
 /// Web app and backup service share one container and one address.
 Uri? get ownBackupService =>
@@ -483,3 +485,109 @@ class _StoredImage extends ImageProvider<_StoredImage> {
   @override
   int get hashCode => path.hashCode;
 }
+
+typedef GoogleToken = ({String token, Duration lifetime});
+
+/// Public identifier of this web app at Google, set when building:
+/// `--dart-define=GOOGLE_WEB_CLIENT_ID=…`. Without it Google is not offered.
+const _googleClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+const _googleScope = 'https://www.googleapis.com/auth/drive.file';
+
+bool get googleAvailable => _googleClientId.isNotEmpty;
+
+Future<void>? _googleScript;
+
+/// Only loaded once somebody uses it, so nobody else contacts Google.
+Future<void> prepareGoogle() {
+  if (!googleAvailable) return Future.value();
+  return _googleScript ??= _loadGoogle();
+}
+
+Future<void> _loadGoogle() async {
+  final script = web.HTMLScriptElement()
+    ..src = 'https://accounts.google.com/gsi/client'
+    ..async = true;
+  final loaded = Completer<void>();
+  script.onload = ((web.Event _) => loaded.complete()).toJS;
+  script.onerror = ((JSAny? _) {
+    _googleScript = null;
+    script.remove();
+    loaded.completeError(
+      const RemoteBackupException(
+        'Google ist nicht erreichbar. Prüfe deine Internetverbindung und ob ein Werbeblocker die Anmeldung verhindert.',
+      ),
+    );
+  }).toJS;
+  web.document.head!.append(script);
+  await loaded.future;
+}
+
+@JS('google.accounts.oauth2.initTokenClient')
+external _TokenClient _initTokenClient(JSObject config);
+
+extension type _TokenClient(JSObject _) implements JSObject {
+  external void requestAccessToken();
+}
+
+/// Browsers get no permanent permission. The token lasts about an hour, and
+/// only a tap may open Google's window for the next one.
+Future<GoogleToken> requestGoogleToken({
+  required String? account,
+  required bool interactive,
+  required bool choose,
+}) async {
+  if (!interactive) throw const RemoteSignInRequired();
+  await prepareGoogle();
+  final result = Completer<GoogleToken>();
+  void fail(RemoteBackupException error) {
+    if (!result.isCompleted) result.completeError(error);
+  }
+
+  String? text(JSObject object, String key) =>
+      object.getProperty<JSAny?>(key.toJS)?.dartify()?.toString();
+
+  final config = JSObject()
+    ..setProperty('client_id'.toJS, _googleClientId.toJS)
+    ..setProperty('scope'.toJS, _googleScope.toJS)
+    ..setProperty('prompt'.toJS, (choose ? 'select_account' : '').toJS)
+    ..setProperty(
+      'callback'.toJS,
+      ((JSObject answer) {
+        final token = text(answer, 'access_token');
+        final scopes = text(answer, 'scope')?.split(' ') ?? const [];
+        if (token == null || !scopes.contains(_googleScope)) {
+          return fail(
+            const RemoteSignInRequired(
+              'Der Zugriff auf Google Drive wurde nicht erlaubt. Melde dich noch einmal an und setze das Häkchen für Google Drive.',
+            ),
+          );
+        }
+        final seconds = double.tryParse(text(answer, 'expires_in') ?? '');
+        if (result.isCompleted) return;
+        result.complete((
+          token: token,
+          // A little early, so that none expires on its way.
+          lifetime: Duration(seconds: (seconds ?? 3600).toInt() - 60),
+        ));
+      }).toJS,
+    )
+    ..setProperty(
+      'error_callback'.toJS,
+      ((JSObject error) => fail(
+        text(error, 'type') == 'popup_failed_to_open'
+            ? const RemoteSignInRequired(
+                'Der Browser hat das Google-Fenster blockiert. Erlaube Pop-ups für diese Seite und versuche es noch einmal.',
+              )
+            : const RemoteSignInRequired(
+                'Die Anmeldung bei Google wurde abgebrochen.',
+              ),
+      )).toJS,
+    );
+  if (account != null && !choose) {
+    config.setProperty('login_hint'.toJS, account.toJS);
+  }
+  _initTokenClient(config).requestAccessToken();
+  return result.future;
+}
+
+Future<void> discardGoogleToken(String token) async {}

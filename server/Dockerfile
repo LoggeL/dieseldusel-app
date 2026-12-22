@@ -4,7 +4,9 @@ WORKDIR /src
 COPY pubspec.yaml pubspec.lock ./
 RUN flutter pub get
 COPY . .
-RUN flutter build web --release --no-web-resources-cdn --no-wasm-dry-run
+# Öffentliche Kennung für die Google-Anmeldung. Leer: ohne Google Drive.
+ARG GOOGLE_WEB_CLIENT_ID=
+RUN flutter build web --release --no-web-resources-cdn --no-wasm-dry-run --dart-define=GOOGLE_WEB_CLIENT_ID=$GOOGLE_WEB_CLIENT_ID
 RUN sh server/version.sh build/web
 
 FROM httpd:2.4-alpine

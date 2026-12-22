@@ -101,7 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Alle ${widget.book.logs.length} Einträge und ihre Fotos werden von diesem Gerät gelöscht. Sicherungen auf deinem Server bleiben erhalten.',
+                  'Alle ${widget.book.logs.length} Einträge und ihre Fotos werden von diesem Gerät gelöscht. Sicherungen in deinem Remote-Backup bleiben erhalten.',
                 ),
                 const SizedBox(height: 8),
                 CheckboxListTile(
@@ -326,7 +326,9 @@ class _RemoteCard extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(
                             state.phase == RemotePhase.off
-                                ? 'Sichere dein Fahrtenbuch auf deinem eigenen Server'
+                                ? remote.offersGoogle
+                                      ? 'Sichere dein Fahrtenbuch in Google Drive oder auf deinem Server'
+                                      : 'Sichere dein Fahrtenbuch auf deinem eigenen Server'
                                 : describeRemote(state),
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: color,

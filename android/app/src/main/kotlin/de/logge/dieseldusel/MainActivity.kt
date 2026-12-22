@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
     private var pendingBackup: PendingBackup? = null
 
     private var updateInstaller: UpdateInstaller? = null
+    private var googleAccess: GoogleAccess? = null
 
     override fun onDestroy() {
         updateInstaller?.dispose()
@@ -42,6 +43,20 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "install" -> installer.install(call.argument<String>("path"), result)
+                    else -> result.notImplemented()
+                }
+            }
+        val google = GoogleAccess(this).also { googleAccess = it }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, GOOGLE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "token" -> google.token(
+                        call.argument<String>("account"),
+                        call.argument<Boolean>("interactive") == true,
+                        call.argument<Boolean>("choose") == true,
+                        result,
+                    )
+                    "forget" -> google.forget(call.argument<String>("token"), result)
                     else -> result.notImplemented()
                 }
             }
@@ -100,6 +115,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (googleAccess?.onActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode != BACKUP_REQUEST) {
             super.onActivityResult(requestCode, resultCode, data)
             return
@@ -214,6 +230,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val STORAGE_CHANNEL = "dieseldusel/storage"
+        private const val GOOGLE_CHANNEL = "dieseldusel/google"
         private const val UPDATE_CHANNEL = "dieseldusel/updates"
         private const val STORAGE_PERMISSION_REQUEST = 7001
         private const val BACKUP_REQUEST = 7002

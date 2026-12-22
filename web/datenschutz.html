@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Datenschutz bei DieselDusel</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <style>
+    :root { color-scheme: light dark; --bg: #e8f1ef; --text: #04282c; --link: #06545c; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #04191c; --text: #e2efec; --link: #ffb728; } }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 system-ui, sans-serif; }
+    main { max-width: 42rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+    h1 { font-size: 2rem; line-height: 1.2; }
+    h2 { font-size: 1.25rem; margin-top: 2rem; }
+    a { color: var(--link); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Datenschutz bei DieselDusel</h1>
+  <p>DieselDusel ist ein Fahrtenbuch für Tankstopps. Es gibt kein DieselDusel-Konto, keine Werbung und keine Auswertung deiner Nutzung. Stand: 22. Dezember 2026.</p>
+
+  <h2>Auf deinem Gerät</h2>
+  <p>Einträge, Fotos und Einstellungen liegen in der App auf deinem Handy oder im Speicher deines Browsers. Wir haben darauf keinen Zugriff. Du löschst sie, indem du die Einträge, die App oder die Browserdaten löschst.</p>
+
+  <h2>Google Drive, nur wenn du es einrichtest</h2>
+  <p>Wenn du dein Backup mit Google Drive verbindest, bittet die App um den Zugriff <code>drive.file</code>. Damit sieht und ändert sie nur Dateien, die sie selbst angelegt hat, nicht deine übrigen Dateien.</p>
+  <ul>
+    <li>Die App speichert dort dein Fahrtenbuch und deine Fotos im Ordner „DieselDusel“ und liest sie zum Wiederherstellen.</li>
+    <li>Sie liest deine E-Mail-Adresse, um dir das verbundene Konto anzuzeigen. Die Adresse bleibt auf deinem Gerät.</li>
+    <li>Die Daten gehen direkt zwischen deinem Gerät und Google hin und her. Wir erhalten sie nicht, geben sie nicht weiter und nutzen sie für nichts anderes.</li>
+    <li>Ohne eigenes Backup-Passwort kann jeder das Backup lesen, der Zugriff auf dein Google-Konto hat. Mit eigenem Passwort ist es auch für Google verschlüsselt.</li>
+  </ul>
+  <p>Den Zugriff beendest du in den <a href="https://myaccount.google.com/connections">Einstellungen deines Google-Kontos</a>. Das Backup löschst du, indem du den Ordner „DieselDusel“ in Google Drive löschst. Die Nutzung von Google-Daten folgt der <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a> einschließlich der Anforderungen an die eingeschränkte Nutzung.</p>
+
+  <h2>Eigener Server, nur wenn du ihn einrichtest</h2>
+  <p>Statt Google Drive kannst du einen WebDAV-Speicher verwenden. Alle Inhalte werden vor dem Hochladen auf deinem Gerät mit deinem Backup-Passwort verschlüsselt.</p>
+
+  <h2>Fotos auslesen, nur wenn du es einschaltest</h2>
+  <p>Mit deinem eigenen Zugang schickt die App verkleinerte Fotos ohne Standort- und Kameradaten an <a href="https://openrouter.ai/privacy">OpenRouter</a> und das gewählte KI-Modell. Bilder können sichtbare Angaben wie Kilometerstand oder Tankstelle enthalten.</p>
+
+  <h2>Beim Aufruf der Web-App und bei Updates</h2>
+  <p>Beim Laden der Seite verarbeiten der Server und vorgeschaltete Dienste wie Cloudflare technisch notwendige Daten, zum Beispiel deine IP-Adresse. Die Android-App fragt bei GitHub nach neuen Versionen, dabei sieht GitHub deine IP-Adresse. Googles Anmeldeskript wird erst geladen, wenn du die Einrichtung des Backups öffnest oder Google Drive nutzt.</p>
+
+  <h2>Kontakt</h2>
+  <p>Fragen zum Datenschutz beantwortet der Entwickler über <a href="https://github.com/LoggeL/dieseldusel-app/issues">GitHub</a>. Schreibe dort keine persönlichen Daten hinein, Beiträge sind öffentlich. Du kannst dich auch an die E-Mail-Adresse wenden, die Google bei der Anmeldung anzeigt.</p>
+
+  <p><a href="./">Zu DieselDusel</a></p>
+</main>
+</body>
+</html>

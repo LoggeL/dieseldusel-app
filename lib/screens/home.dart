@@ -607,7 +607,7 @@ class _FirstStart extends StatelessWidget {
           OutlinedButton.icon(
             onPressed: onRemote,
             icon: const Icon(Icons.cloud_download_outlined),
-            label: const Text('Vom Server wiederherstellen'),
+            label: const Text('Aus Backup wiederherstellen'),
           ),
         ],
       ],

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,24 +13,30 @@ import '../../models/scan_photo.dart';
 import '../../platform/platform.dart';
 import '../fuel_log_repository.dart';
 import '../full_backup.dart';
+import 'google_access.dart';
+import 'google_drive.dart';
 import 'photo_index.dart';
 import 'remote_models.dart';
+import 'remote_store.dart';
 import 'secret_store.dart';
 import 'snapshot_codec.dart';
 import 'vault_crypto.dart';
 import 'webdav_client.dart';
 
+export 'google_access.dart' show GoogleAccess;
 export 'remote_models.dart';
 export 'secret_store.dart';
 export 'vault_crypto.dart' show KdfParameters;
 
-/// Automatic, incremental and end-to-end encrypted backups on a WebDAV
-/// server chosen by the user.
+/// Automatic, incremental and encrypted backups on a WebDAV server or in the
+/// Google Drive of the user.
 ///
 /// Layout below `<address>/DieselDusel/`:
 ///  * `vault.json`   clear-text KDF parameters, written exactly once
 ///  * `blobs/`       one encrypted file per distinct photo
 ///  * `snapshots/`   one encrypted manifest per changed logbook
+///  * `unlock.json`  only in Google Drive and only without a password of the
+///                   user: the random secret that takes its place
 ///
 /// A snapshot is written only after all of its blobs are in place. Snapshots
 /// are pruned (see [expiredSnapshots]); blobs never are, because a different
@@ -39,6 +46,8 @@ class RemoteBackupService extends ChangeNotifier {
     required this.repository,
     SecretStore secrets = const DeviceSecretStore(),
     HttpClient Function() httpClient = HttpClient.new,
+    GoogleAccess? google,
+    http.Client Function() driveClient = http.Client.new,
     Future<Directory> Function() cacheDirectory = getTemporaryDirectory,
     KdfParameters kdf = const KdfParameters(),
     Duration debounce = const Duration(seconds: 4),
@@ -46,6 +55,8 @@ class RemoteBackupService extends ChangeNotifier {
     DateTime Function() clock = DateTime.now,
   }) : _secrets = secrets,
        _httpClient = httpClient,
+       _google = google ?? DeviceGoogleAccess(),
+       _driveClient = driveClient,
        _cacheDirectory = cacheDirectory,
        _kdf = kdf,
        _debounce = debounce,
@@ -59,6 +70,8 @@ class RemoteBackupService extends ChangeNotifier {
   final FuelLogRepository repository;
   final SecretStore _secrets;
   final HttpClient Function() _httpClient;
+  final GoogleAccess _google;
+  final http.Client Function() _driveClient;
   final Future<Directory> Function() _cacheDirectory;
   final KdfParameters _kdf;
   final Duration _debounce;
@@ -67,6 +80,7 @@ class RemoteBackupService extends ChangeNotifier {
 
   static const _root = 'DieselDusel/';
   static const _vault = '${_root}vault.json';
+  static const _unlock = '${_root}unlock.json';
   static const _blobs = '${_root}blobs/';
   static const _snapshots = '${_root}snapshots/';
   static const _maxSnapshotBytes = 32 * 1024 * 1024;
@@ -112,14 +126,15 @@ class RemoteBackupService extends ChangeNotifier {
       final url = _prefs.getString(_urlKey);
       final user = _prefs.getString(_userKey);
       if (url == null || user == null) return _show(RemotePhase.off);
-      final address = WebDavAddress.parse(url);
-      final session = await _restoreSession(address, user);
+      final session = await _restoreSession(url, user);
       if (_disposed) return session?.client.close();
       if (session == null) {
         return _emit(
           RemoteBackupState(
             phase: RemotePhase.off,
-            host: address.uri.host,
+            host: url == RemoteTarget.googleUrl
+                ? 'Google Drive'
+                : WebDavAddress.parse(url).uri.host,
             user: user,
             auto: _auto,
             error:
@@ -145,19 +160,26 @@ class RemoteBackupService extends ChangeNotifier {
     }
   }
 
-  Future<_Session?> _restoreSession(WebDavAddress address, String user) async {
+  Future<_Session?> _restoreSession(String url, String user) async {
     try {
       final secret = await _secrets.read(_secretKey);
       if (secret == null) return null;
       final data = jsonDecode(secret) as Map<String, dynamic>;
       return _Session(
-        client: _client(address, user, data['password'] as String),
+        client: _storeFor(
+          RemoteTarget(
+            url: url,
+            user: user,
+            password: data['password'] as String,
+          ),
+        ),
         key: VaultKey(
           data['vaultId'] as String,
           base64Decode(data['masterKey'] as String),
         ),
         vaultDigest: data['vaultDigest'] as String,
         user: user,
+        hasPassphrase: data['open'] != true,
       );
     } catch (_) {
       // For example a key store that was reset by the system.
@@ -165,16 +187,16 @@ class RemoteBackupService extends ChangeNotifier {
     }
   }
 
-  WebDavClient _client(WebDavAddress address, String user, String password) =>
-      WebDavClient(
-        address: address,
-        user: user,
-        password: password,
-        httpClient: _httpClient,
+  RemoteStore _storeFor(RemoteTarget target) {
+    if (target.isGoogle) {
+      _google.prepare();
+      return DriveStore(
+        access: _google,
+        account: target.user,
+        client: _driveClient,
         retryDelay: _retryDelay,
       );
-
-  WebDavClient _clientFor(RemoteTarget target) {
+    }
     final address = WebDavAddress.parse(target.url);
     final user = target.user.trim();
     if (user.isEmpty || target.password.isEmpty) {
@@ -187,13 +209,56 @@ class RemoteBackupService extends ChangeNotifier {
         'Der Benutzername darf keinen Doppelpunkt enthalten.',
       );
     }
-    return _client(address, user, target.password);
+    return WebDavClient(
+      address: address,
+      user: user,
+      password: target.password,
+      httpClient: _httpClient,
+      retryDelay: _retryDelay,
+    );
+  }
+
+  /// Whether Google Drive can be offered here.
+  bool get offersGoogle => _google.isAvailable;
+
+  /// To be called when the user is about to choose.
+  void prepareGoogle() => _google.prepare();
+
+  /// Lets the user pick a Google account and allow access to the files of
+  /// this app.
+  Future<RemoteTarget> chooseGoogle() => _translate(() async {
+    await _google.token(choose: true);
+    final store = DriveStore(
+      access: _google,
+      client: _driveClient,
+      retryDelay: _retryDelay,
+    );
+    try {
+      return RemoteTarget.google(await store.email());
+    } finally {
+      store.close();
+    }
+  });
+
+  /// Renews an expired permission. Must follow a tap directly.
+  Future<void> signIn() async {
+    await load();
+    final session = _session;
+    if (session == null) throw _notConnected;
+    if (!session.isGoogle) return;
+    await _translate(
+      () => _google.token(account: session.user, interactive: true),
+    );
+    if (_state.needsSignIn) {
+      _show(_restingPhase);
+      if (_dirty) _schedule();
+    }
   }
 
   /// Checks address, login and write access. Stores nothing on the device;
   /// the test file on the server is removed again.
   Future<RemoteProbe> probe(RemoteTarget target) => _translate(() async {
-    final client = _clientFor(target);
+    final client = _storeFor(target);
     try {
       await _requireBase(client);
       final hasRoot = await client.exists(_root);
@@ -201,21 +266,24 @@ class RemoteBackupService extends ChangeNotifier {
           hasRoot &&
           await client.read(_vault, limit: VaultHeader.maxBytes) != null;
       final snapshots = hasRoot ? await _list(client) : const [];
+      final opens =
+          target.isGoogle && hasVault && await _readUnlock(client) != null;
       final test =
           '${hasRoot ? _root : ''}dieseldusel-test-${randomHex(4)}.tmp';
       await client.create(test, const [0]);
       await client.delete(test);
       return RemoteProbe(
         hasVault: hasVault,
-        insecureLocal: client.address.insecureLocal,
+        insecureLocal: client.insecureLocal,
         snapshotCount: snapshots.length,
+        needsPassphrase: !opens,
       );
     } finally {
       client.close();
     }
   });
 
-  static Future<void> _requireBase(WebDavClient client) async {
+  static Future<void> _requireBase(RemoteStore client) async {
     if (!await client.exists('')) {
       throw const RemoteBackupException(
         'Der angegebene Ordner wurde auf dem Server nicht gefunden. '
@@ -230,13 +298,20 @@ class RemoteBackupService extends ChangeNotifier {
   /// If the vault already contains snapshots, no automatic backup starts
   /// right away: on a new device the user first wants to restore, and a
   /// nearly empty logbook should not become the newest snapshot.
-  Future<void> connect(RemoteTarget target, {required String passphrase}) =>
+  ///
+  /// Only Google Drive works without a [passphrase]: the account protects the
+  /// backup there. On a server its owner could read everything.
+  Future<void> connect(RemoteTarget target, {required String? passphrase}) =>
       _exclusive(() async {
-        final client = _clientFor(target);
+        final client = _storeFor(target);
         try {
           await _requireBase(client);
           await client.ensureCollection(_root);
-          final vault = await _openVault(client, passphrase);
+          final vault = await _openVault(
+            client,
+            passphrase,
+            mayStoreSecret: target.isGoogle,
+          );
           await client.ensureCollection(_blobs);
           await client.ensureCollection(_snapshots);
           final hasSnapshots = (await _list(client)).isNotEmpty;
@@ -256,6 +331,7 @@ class RemoteBackupService extends ChangeNotifier {
               'masterKey': base64Encode(vault.key.masterKey),
               'vaultId': vault.key.vaultId,
               'vaultDigest': vault.digest,
+              if (passphrase == null) 'open': true,
             }),
           );
           for (final key in [_successKey, _digestKey, _snapshotKey]) {
@@ -263,13 +339,19 @@ class RemoteBackupService extends ChangeNotifier {
           }
           await _prefs.setString(_userKey, user);
           await _prefs.setBool(_autoKey, _auto);
-          await _prefs.setString(_urlKey, client.address.uri.toString());
+          await _prefs.setString(
+            _urlKey,
+            target.isGoogle
+                ? RemoteTarget.googleUrl
+                : WebDavAddress.parse(target.url).uri.toString(),
+          );
           if (_disposed) throw const RemoteBackupCancelled();
           _session = _Session(
             client: client,
             key: vault.key,
             vaultDigest: vault.digest,
             user: user,
+            hasPassphrase: passphrase != null,
           );
           _setDirty(!isEmpty);
           _show(_restingPhase);
@@ -281,12 +363,14 @@ class RemoteBackupService extends ChangeNotifier {
       });
 
   Future<({VaultKey key, String digest})> _openVault(
-    WebDavClient client,
-    String passphrase,
-  ) async {
+    RemoteStore client,
+    String? passphrase, {
+    required bool mayStoreSecret,
+  }) async {
+    if (passphrase == null && !mayStoreSecret) throw _passphraseMissing;
     var stored = await client.read(_vault, limit: VaultHeader.maxBytes);
     if (stored == null) {
-      if (passphrase.length < minPassphraseLength) {
+      if (passphrase != null && passphrase.length < minPassphraseLength) {
         throw const RemoteBackupException(
           'Das Backup-Passwort muss mindestens $minPassphraseLength Zeichen '
           'lang sein.',
@@ -298,6 +382,12 @@ class RemoteBackupService extends ChangeNotifier {
           'vault.json fehlt. Bitte stelle sie auf dem Server wieder her oder '
           'wähle einen anderen Ordner.',
         );
+      }
+      if (passphrase == null) {
+        passphrase = await _createUnlock(client);
+      } else if (mayStoreSecret) {
+        // Left behind by an attempt without a password.
+        await client.delete(_unlock);
       }
       final vault = await VaultKey.create(passphrase, _kdf);
       final bytes = vault.header.encode();
@@ -313,8 +403,58 @@ class RemoteBackupService extends ChangeNotifier {
         return (key: vault.key, digest: _digest(stored));
       }
     }
+    passphrase ??= await _readUnlock(client);
+    if (passphrase == null) throw _passphraseMissing;
     final key = await VaultKey.open(VaultHeader.parse(stored), passphrase);
     return (key: key, digest: _digest(stored));
+  }
+
+  static const _passphraseMissing = RemoteBackupException(
+    'Dieses Backup ist mit einem Passwort geschützt. Bitte gib es ein.',
+  );
+
+  static const _unlockFormat = 'dieseldusel-unlock';
+
+  /// Written before the vault, so no vault without a key can remain.
+  static Future<String> _createUnlock(RemoteStore client) async {
+    await client.create(
+      _unlock,
+      utf8.encode(
+        jsonEncode({
+          'format': _unlockFormat,
+          'version': 1,
+          'secret': randomHex(32),
+        }),
+      ),
+    );
+    // Another device may have been faster, or an earlier attempt stopped.
+    final secret = await _readUnlock(client);
+    if (secret == null) {
+      throw const RemoteBackupException(
+        'Der Schlüssel für das Backup konnte nicht gespeichert werden.',
+      );
+    }
+    return secret;
+  }
+
+  static Future<String?> _readUnlock(RemoteStore client) async {
+    final bytes = await client.read(_unlock, limit: 4096);
+    if (bytes == null) return null;
+    try {
+      if (jsonDecode(utf8.decode(bytes)) case {
+        'format': _unlockFormat,
+        'version': 1,
+        'secret': final String secret,
+      } when secret.length >= 32) {
+        return secret;
+      }
+    } on FormatException {
+      // Reported below.
+    }
+    throw const RemoteBackupException(
+      'Der Schlüssel des Backups ist beschädigt oder stammt von einer neueren '
+      'App-Version.',
+    );
   }
 
   static String _digest(List<int> bytes) => sha256.convert(bytes).toString();
@@ -361,7 +501,14 @@ class RemoteBackupService extends ChangeNotifier {
   /// backup that is already running and lets it pick up the latest changes.
   Future<void> backupNow() async {
     await load();
-    if (_session == null) throw _notConnected;
+    final session = _session;
+    if (session == null) throw _notConnected;
+    if (session.isGoogle) {
+      // Only here somebody is watching who could sign in.
+      await _translate(
+        () => _google.token(account: session.user, interactive: true),
+      );
+    }
     await _start(manual: true);
   }
 
@@ -408,7 +555,11 @@ class RemoteBackupService extends ChangeNotifier {
     } on RemoteBackupException catch (error) {
       _stopRunning();
       _setDirty(true);
-      _show(RemotePhase.failed, error: error.message);
+      _show(
+        RemotePhase.failed,
+        error: error.message,
+        needsSignIn: error is RemoteSignInRequired,
+      );
       if (_revision != revision) _schedule();
       rethrow;
     }
@@ -448,6 +599,7 @@ class RemoteBackupService extends ChangeNotifier {
       return;
     }
 
+    client.refresh();
     await _checkVault(session);
     final files = [for (final log in source.logs) ...?source.photos[log.id]];
     final fingerprints = await fingerprintPhotos([
@@ -578,7 +730,7 @@ class RemoteBackupService extends ChangeNotifier {
     _checkActive(session);
   }
 
-  static bool _isStored(List<WebDavFile>? files, String name, int size) =>
+  static bool _isStored(List<RemoteFile>? files, String name, int size) =>
       files?.any(
         (file) => file.name == name && (file.size == null || file.size == size),
       ) ??
@@ -586,8 +738,8 @@ class RemoteBackupService extends ChangeNotifier {
 
   /// The backup is already complete; cleaning up must not make it fail.
   Future<void> _prune(
-    WebDavClient client,
-    List<WebDavFile> snapshots,
+    RemoteStore client,
+    List<RemoteFile> snapshots,
     String current,
   ) async {
     try {
@@ -608,9 +760,9 @@ class RemoteBackupService extends ChangeNotifier {
   /// Uploads interrupted by the end of the app leave their part behind. The
   /// age protects parts another device is writing right now.
   Future<void> _sweepParts(
-    WebDavClient client,
+    RemoteStore client,
     String collection,
-    List<WebDavFile> files,
+    List<RemoteFile> files,
   ) async {
     final limit = _clock().subtract(const Duration(days: 2));
     for (final file in files) {
@@ -621,8 +773,8 @@ class RemoteBackupService extends ChangeNotifier {
     }
   }
 
-  static Future<List<RemoteSnapshot>> _list(WebDavClient client) async {
-    final files = await client.list(_snapshots) ?? const <WebDavFile>[];
+  static Future<List<RemoteSnapshot>> _list(RemoteStore client) async {
+    final files = await client.list(_snapshots) ?? const <RemoteFile>[];
     return [
       for (final file in files)
         if (snapshotTime(file.name) case final time?)
@@ -639,7 +791,11 @@ class RemoteBackupService extends ChangeNotifier {
     await load();
     final session = _session;
     if (session == null) throw _notConnected;
-    return _translate(() => _list(session.client));
+    return _translate(() {
+      // A running backup relies on what it has already looked up.
+      if (_running == null) session.client.refresh();
+      return _list(session.client);
+    });
   }
 
   /// Downloads, decrypts and verifies [snapshot] and hands it to [action] as
@@ -797,19 +953,31 @@ class RemoteBackupService extends ChangeNotifier {
   RemotePhase get _restingPhase =>
       _dirty ? RemotePhase.pending : RemotePhase.idle;
 
-  void _emitCurrent() =>
-      _show(_state.phase, error: _state.error, progress: _state.progress);
+  void _emitCurrent() => _show(
+    _state.phase,
+    error: _state.error,
+    progress: _state.progress,
+    needsSignIn: _state.needsSignIn,
+  );
 
-  void _show(RemotePhase phase, {String? error, double? progress}) {
+  void _show(
+    RemotePhase phase, {
+    String? error,
+    double? progress,
+    bool needsSignIn = false,
+  }) {
     final session = _session;
     final success = session == null ? null : _prefs.getString(_successKey);
     _emit(
       RemoteBackupState(
         phase: phase,
-        host: session?.client.address.uri.host,
+        host: session?.client.label,
         user: session?.user,
         auto: _auto,
-        insecureLocal: session?.client.address.insecureLocal ?? false,
+        insecureLocal: session?.client.insecureLocal ?? false,
+        isGoogle: session?.isGoogle ?? false,
+        hasPassphrase: session?.hasPassphrase ?? true,
+        needsSignIn: needsSignIn,
         lastSuccess: DateTime.tryParse(success ?? '')?.toLocal(),
         error: error,
         progress: progress,
@@ -865,14 +1033,18 @@ class _Session {
     required this.key,
     required this.vaultDigest,
     required this.user,
+    required this.hasPassphrase,
   });
 
-  final WebDavClient client;
+  final RemoteStore client;
   final VaultKey key;
 
   /// Hash of the vault file this device has verified.
   final String vaultDigest;
   final String user;
+  final bool hasPassphrase;
+
+  bool get isGoogle => client is DriveStore;
 }
 
 class _EmptyLogbook extends RemoteBackupException {

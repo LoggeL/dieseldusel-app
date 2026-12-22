@@ -13,6 +13,8 @@ services:
     build:
       context: ..
       dockerfile: server/Dockerfile
+      args:
+        GOOGLE_WEB_CLIENT_ID: ${GOOGLE_WEB_CLIENT_ID:-}
     restart: unless-stopped
     environment:
       BACKUP_USER: ${BACKUP_USER:-}

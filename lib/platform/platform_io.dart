@@ -4,11 +4,13 @@ import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:image/image.dart' as image;
 import 'package:image_picker/image_picker.dart';
 
 import '../services/photo_optimizer.dart' show fitPhoto;
+import '../services/remote/remote_models.dart';
 
 /// The backup service next to this app. Only the web version has one.
 Uri? get ownBackupService => null;
@@ -114,3 +116,59 @@ Future<FetchResponse> fetchBytes(
   List<int>? body, {
   required Future<void> abort,
 }) => throw UnsupportedError('Nur im Browser verfügbar.');
+
+typedef GoogleToken = ({String token, Duration lifetime});
+
+const _google = MethodChannel('dieseldusel/google');
+
+/// Google recognises the app by its name and signature. Nothing has to be
+/// configured here.
+bool get googleAvailable => Platform.isAndroid;
+
+Future<void> prepareGoogle() async {}
+
+Future<GoogleToken> requestGoogleToken({
+  required String? account,
+  required bool interactive,
+  required bool choose,
+}) async {
+  try {
+    final token = await _google.invokeMethod<String>('token', {
+      'account': account,
+      'interactive': interactive,
+      'choose': choose,
+    });
+    // Play services renew their own copy in time and drop refused ones.
+    return (token: token!, lifetime: const Duration(minutes: 5));
+  } on PlatformException catch (error) {
+    throw switch (error.code) {
+      'SIGN_IN_REQUIRED' => const RemoteSignInRequired(),
+      'DENIED' => const RemoteSignInRequired(
+        'Der Zugriff auf Google Drive wurde nicht erlaubt. Melde dich noch einmal an und setze das Häkchen für Google Drive.',
+      ),
+      'CANCELLED' => const RemoteSignInRequired(
+        'Die Anmeldung bei Google wurde abgebrochen.',
+      ),
+      'NETWORK' => const RemoteBackupException(
+        'Google ist nicht erreichbar. Bitte prüfe deine Internetverbindung.',
+      ),
+      'NOT_REGISTERED' => const RemoteBackupException(
+        'Diese App-Version ist bei Google nicht für die Anmeldung eingetragen.',
+      ),
+      'UNAVAILABLE' => const RemoteBackupException(
+        'Auf diesem Gerät fehlen die Google-Dienste oder sie sind veraltet.',
+      ),
+      _ => const RemoteBackupException(
+        'Die Anmeldung bei Google hat nicht geklappt. Bitte versuche es noch einmal.',
+      ),
+    };
+  }
+}
+
+Future<void> discardGoogleToken(String token) async {
+  try {
+    await _google.invokeMethod<void>('forget', {'token': token});
+  } on PlatformException {
+    // The next request shows whether a new one is available.
+  }
+}

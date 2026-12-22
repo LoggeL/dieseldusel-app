@@ -10,9 +10,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Remote extends RemoteBackupService {
-  _Remote({this.vault = false}) : super(repository: FuelLogRepository());
+  _Remote({this.vault = false, this.google = false, this.open = false})
+    : super(repository: FuelLogRepository());
 
   final bool vault;
+
+  /// Google can be chosen, and its vault opens without a password.
+  final bool google;
+  final bool open;
   final calls = <String>[];
   RemoteTarget? target;
   RemoteBackupState _state = const RemoteBackupState(phase: RemotePhase.off);
@@ -26,6 +31,19 @@ class _Remote extends RemoteBackupService {
   }
 
   @override
+  bool get offersGoogle => google;
+  @override
+  void prepareGoogle() {}
+  @override
+  Future<RemoteTarget> chooseGoogle() async =>
+      const RemoteTarget.google('anna@example.com');
+  @override
+  Future<void> signIn() async {
+    calls.add('sign in');
+    set(const RemoteBackupState(phase: RemotePhase.pending, isGoogle: true));
+  }
+
+  @override
   Future<RemoteProbe> probe(RemoteTarget target) async {
     this.target = target;
     if (target.password == 'falsch') {
@@ -35,13 +53,14 @@ class _Remote extends RemoteBackupService {
       hasVault: vault,
       insecureLocal: false,
       snapshotCount: vault ? 3 : 0,
+      needsPassphrase: !open,
     );
   }
 
   @override
   Future<void> connect(
     RemoteTarget target, {
-    required String passphrase,
+    required String? passphrase,
   }) async {
     calls.add('connect $passphrase');
     set(
@@ -215,6 +234,81 @@ void main() {
       matching: find.byType(EditableText),
     );
     expect(tester.widget<EditableText>(repeat).focusNode.hasFocus, isTrue);
+  });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('Google Drive needs no password but offers one at $scale×', (
+      tester,
+    ) async {
+      final remote = _Remote(google: true);
+      await _show(tester, remote, scale: scale);
+      await _tap(tester, find.text('Google Drive'));
+      expect(remote.target!.isGoogle, isTrue);
+      expect(find.textContaining('anna@example.com'), findsOneWidget);
+      expect(find.byType(TextFormField), findsNothing);
+      await _tap(tester, find.byType(Switch));
+      expect(find.byType(TextFormField), findsNWidgets(2));
+      await _tap(tester, find.byType(Switch));
+      await _tap(tester, find.text('Backup starten'));
+      expect(remote.calls, ['connect null', 'backup']);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('an own password for Google Drive reaches the service', (
+    tester,
+  ) async {
+    final remote = _Remote(google: true);
+    await _show(tester, remote);
+    await _tap(tester, find.text('Google Drive'));
+    await _tap(tester, find.byType(Switch));
+    await _enter(tester, 'Backup-Passwort', 'vier gute alte Wörter');
+    await _enter(
+      tester,
+      'Backup-Passwort wiederholen',
+      'vier gute alte Wörter',
+    );
+    await _tap(tester, find.byType(Checkbox));
+    await _tap(tester, find.text('Verschlüsselt sichern'));
+    expect(remote.calls, ['connect vier gute alte Wörter', 'backup']);
+  });
+
+  testWidgets('a backup in Google Drive opens right after signing in', (
+    tester,
+  ) async {
+    final remote = _Remote(google: true, vault: true, open: true);
+    await _show(tester, remote);
+    await _tap(tester, find.text('Google Drive'));
+    expect(remote.calls, ['connect null']);
+    expect(find.text('Fahrtenbuch wiederherstellen'), findsOneWidget);
+  });
+
+  testWidgets('a protected backup in Google Drive asks for its password', (
+    tester,
+  ) async {
+    final remote = _Remote(google: true, vault: true);
+    await _show(tester, remote);
+    await _tap(tester, find.text('Google Drive'));
+    expect(find.textContaining('In deinem Google Drive'), findsOneWidget);
+    await _enter(tester, 'Backup-Passwort', 'geheim');
+    await _tap(tester, find.text('Backup öffnen'));
+    expect(remote.calls, ['connect geheim']);
+  });
+
+  testWidgets('an ended Google permission can be renewed', (tester) async {
+    final remote = _Remote(google: true);
+    remote.set(
+      const RemoteBackupState(
+        phase: RemotePhase.failed,
+        isGoogle: true,
+        needsSignIn: true,
+        error: 'Melde dich noch einmal an.',
+      ),
+    );
+    await _show(tester, remote);
+    await _tap(tester, find.text('Bei Google anmelden'));
+    expect(remote.calls, ['sign in']);
+    expect(find.text('Bei Google anmelden'), findsNothing);
   });
 
   testWidgets('status, switch and disconnect reach the service', (

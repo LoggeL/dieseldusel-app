@@ -93,6 +93,24 @@ class _RemoteSetupState extends State<RemoteSetup> {
   bool _understood = false;
   String? _error;
 
+  /// Chosen by signing in. The form below describes a server otherwise.
+  RemoteTarget? _google;
+  bool _viaGoogle = false;
+
+  /// Google Drive works without another password. This is the user's choice.
+  bool _ownPassword = false;
+
+  bool get _asksSecret =>
+      _google == null || _probe!.needsPassphrase && _probe!.hasVault
+      ? true
+      : _ownPassword;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.remote.offersGoogle) widget.remote.prepareGoogle();
+  }
+
   @override
   void dispose() {
     for (final c in [_address, _user, _password, _secret, _repeat]) {
@@ -107,8 +125,11 @@ class _RemoteSetupState extends State<RemoteSetup> {
     password: _password.text,
   );
 
-  Future<void> _run(Future<void> Function() action) async {
-    if (_busy || !_form.currentState!.validate()) return;
+  Future<void> _run(
+    Future<void> Function() action, {
+    bool validate = true,
+  }) async {
+    if (_busy || validate && !_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
@@ -131,10 +152,28 @@ class _RemoteSetupState extends State<RemoteSetup> {
   }
 
   Future<void> _check() => _run(() async {
+    setState(() => _viaGoogle = false);
     final probe = await widget.remote.probe(_target);
     if (!mounted) return;
     HapticFeedback.mediumImpact();
     setState(() {
+      _google = null;
+      _probe = probe;
+      _step = _Step.secret;
+    });
+  });
+
+  Future<void> _useGoogle() => _run(validate: false, () async {
+    setState(() => _viaGoogle = true);
+    final target = await widget.remote.chooseGoogle();
+    final probe = await widget.remote.probe(target);
+    if (!mounted) return;
+    HapticFeedback.mediumImpact();
+    if (probe.hasVault && !probe.needsPassphrase) {
+      return widget.remote.connect(target, passphrase: null);
+    }
+    setState(() {
+      _google = target;
       _probe = probe;
       _step = _Step.secret;
     });
@@ -142,7 +181,10 @@ class _RemoteSetupState extends State<RemoteSetup> {
 
   Future<void> _connect() => _run(() async {
     final fresh = !_probe!.hasVault;
-    await widget.remote.connect(_target, passphrase: _secret.text);
+    await widget.remote.connect(
+      _google ?? _target,
+      passphrase: _asksSecret ? _secret.text : null,
+    );
     HapticFeedback.mediumImpact();
     if (fresh) {
       try {
@@ -192,24 +234,20 @@ class _RemoteSetupState extends State<RemoteSetup> {
                   ),
                   children: [
                     ...first ? _targetStep(context) : _secretStep(context),
-                    if (_error case final error?) ...[
-                      const SizedBox(height: AppSpacing.md),
-                      StatusBanner(
-                        title: 'Nicht verbunden',
-                        message: error,
-                        icon: Icons.error_outline_rounded,
-                        isError: true,
-                      ),
-                    ],
+                    if (!first || !_viaGoogle) ..._problem(),
                     const SizedBox(height: AppSpacing.xl),
                     FilledButton(
                       onPressed:
-                          _busy || (!first && !_probe!.hasVault && !_understood)
+                          _busy ||
+                              (!first &&
+                                  !_probe!.hasVault &&
+                                  _asksSecret &&
+                                  !_understood)
                           ? null
                           : first
                           ? _check
                           : _connect,
-                      child: _busy
+                      child: _busy && !(first && _viaGoogle)
                           ? const SizedBox.square(
                               dimension: 22,
                               child: CircularProgressIndicator(
@@ -221,7 +259,9 @@ class _RemoteSetupState extends State<RemoteSetup> {
                                   ? 'Verbindung prüfen'
                                   : _probe!.hasVault
                                   ? 'Backup öffnen'
-                                  : 'Verschlüsselt sichern',
+                                  : _asksSecret
+                                  ? 'Verschlüsselt sichern'
+                                  : 'Backup starten',
                             ),
                     ),
                     const NavigationClearance(),
@@ -241,19 +281,31 @@ class _RemoteSetupState extends State<RemoteSetup> {
       Text(
         _own == null
             ? 'Wohin soll dein Backup?'
+            : widget.remote.offersGoogle
+            ? 'Backup verbinden'
             : 'Mit deinem Server verbinden',
         style: theme.textTheme.headlineLarge,
       ),
       const SizedBox(height: AppSpacing.xs),
       Text(
         _own == null
-            ? 'Dein Fahrtenbuch wird nach jeder Änderung verschlüsselt auf deinen eigenen Speicher kopiert.'
-            : 'Hier holst du das Fahrtenbuch von deinem Handy in den Browser und sicherst jede Änderung verschlüsselt.',
+            ? 'Dein Fahrtenbuch wird nach jeder Änderung auf deinen eigenen Speicher kopiert.'
+            : 'Hier holst du das Fahrtenbuch von deinem Handy in den Browser und sicherst jede Änderung.',
         style: theme.textTheme.bodyLarge?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
         ),
       ),
       const SizedBox(height: AppSpacing.lg),
+      if (widget.remote.offersGoogle) ...[
+        _GoogleCard(
+          busy: _busy && _viaGoogle,
+          onTap: _busy ? null : _useGoogle,
+        ),
+        if (_viaGoogle) ..._problem(),
+        const SizedBox(height: AppSpacing.xl),
+        Text('Oder auf deinem Server', style: theme.textTheme.titleLarge),
+        const SizedBox(height: AppSpacing.sm),
+      ],
       if (_own == null) ...[
         Wrap(
           spacing: AppSpacing.xs,
@@ -325,6 +377,34 @@ class _RemoteSetupState extends State<RemoteSetup> {
     final muted = theme.textTheme.bodyLarge?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
+    if (_google case final google? when !probe.hasVault) {
+      return [
+        Text('Bereit für Google Drive', style: theme.textTheme.headlineLarge),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          'Angemeldet als ${google.user}. Dein Fahrtenbuch kommt in den Ordner „DieselDusel“ in deinem Google Drive. Andere Dateien sieht die App nicht.',
+          style: muted,
+        ),
+        const SizedBox(height: AppSpacing.md),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Zusätzlich mit Passwort schützen'),
+          subtitle: Text(
+            _ownPassword
+                ? 'Auch Google kann dein Fahrtenbuch dann nicht lesen.'
+                : 'Ohne Passwort reicht deine Google-Anmeldung, um es zurückzuholen.',
+          ),
+          value: _ownPassword,
+          onChanged: _busy
+              ? null
+              : (value) => setState(() => _ownPassword = value),
+        ),
+        if (_ownPassword) ...[
+          const SizedBox(height: AppSpacing.sm),
+          ..._newSecret(),
+        ],
+      ];
+    }
     return [
       Text(
         probe.hasVault ? 'Backup gefunden' : 'Backup-Passwort festlegen',
@@ -333,7 +413,7 @@ class _RemoteSetupState extends State<RemoteSetup> {
       const SizedBox(height: AppSpacing.xs),
       Text(
         probe.hasVault
-            ? 'Auf dem Server ${probe.snapshotCount == 1 ? 'liegt ein gesicherter Stand' : 'liegen ${probe.snapshotCount} gesicherte Stände'}. Gib das Backup-Passwort ein, das du damals festgelegt hast.'
+            ? '${_google == null ? 'Auf dem Server' : 'In deinem Google Drive'} ${probe.snapshotCount == 1 ? 'liegt ein gesicherter Stand' : 'liegen ${probe.snapshotCount} gesicherte Stände'}. Gib das Backup-Passwort ein, das du damals festgelegt hast.'
             : 'Damit verschlüsselt dieses Gerät alles vor dem Hochladen. Du brauchst es, um dein Fahrtenbuch auf einem anderen Gerät zu öffnen.',
         style: muted,
       ),
@@ -347,39 +427,59 @@ class _RemoteSetupState extends State<RemoteSetup> {
         ),
       ],
       const SizedBox(height: AppSpacing.lg),
-      _secretField(
-        _secret,
-        'Backup-Passwort',
-        validator: (value) {
-          if (value == null || value.isEmpty) return 'Bitte ausfüllen';
-          if (!probe.hasVault && value.length < 10) {
-            return 'Mindestens 10 Zeichen, zum Beispiel vier Wörter';
-          }
-          return null;
-        },
-        onDone: probe.hasVault ? _connect : null,
-      ),
-      if (!probe.hasVault) ...[
-        const SizedBox(height: AppSpacing.sm),
+      if (probe.hasVault)
         _secretField(
-          _repeat,
-          'Backup-Passwort wiederholen',
-          validator: (value) =>
-              value == _secret.text ? null : 'Stimmt nicht überein',
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          title: const Text(
-            'Ich habe das Passwort notiert. Es lässt sich nicht zurücksetzen.',
-          ),
-          value: _understood,
-          onChanged: (value) => setState(() => _understood = value ?? false),
-        ),
-      ],
+          _secret,
+          'Backup-Passwort',
+          validator: _required,
+          onDone: _connect,
+        )
+      else
+        ..._newSecret(),
     ];
   }
+
+  List<Widget> _problem() => [
+    if (_error case final error?) ...[
+      const SizedBox(height: AppSpacing.md),
+      StatusBanner(
+        title: 'Nicht verbunden',
+        message: error,
+        icon: Icons.error_outline_rounded,
+        isError: true,
+      ),
+    ],
+  ];
+
+  List<Widget> _newSecret() => [
+    _secretField(
+      _secret,
+      'Backup-Passwort',
+      validator: (value) {
+        if (value == null || value.isEmpty) return 'Bitte ausfüllen';
+        return value.length < 10
+            ? 'Mindestens 10 Zeichen, zum Beispiel vier Wörter'
+            : null;
+      },
+    ),
+    const SizedBox(height: AppSpacing.sm),
+    _secretField(
+      _repeat,
+      'Backup-Passwort wiederholen',
+      validator: (value) =>
+          value == _secret.text ? null : 'Stimmt nicht überein',
+    ),
+    const SizedBox(height: AppSpacing.sm),
+    CheckboxListTile(
+      contentPadding: EdgeInsets.zero,
+      controlAffinity: ListTileControlAffinity.leading,
+      title: const Text(
+        'Ich habe das Passwort notiert. Es lässt sich nicht zurücksetzen.',
+      ),
+      value: _understood,
+      onChanged: (value) => setState(() => _understood = value ?? false),
+    ),
+  ];
 
   Widget _secretField(
     TextEditingController controller,
@@ -415,4 +515,60 @@ class _RemoteSetupState extends State<RemoteSetup> {
 
   static String? _required(String? value) =>
       value == null || value.trim().isEmpty ? 'Bitte ausfüllen' : null;
+}
+
+class _GoogleCard extends StatelessWidget {
+  const _GoogleCard({required this.onTap, required this.busy});
+
+  final bool busy;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.onSecondaryContainer;
+    return Material(
+      color: theme.colorScheme.secondaryContainer,
+      borderRadius: BorderRadius.circular(AppRadii.large),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          child: Row(
+            children: [
+              Icon(Icons.add_to_drive_rounded, color: color, size: 32),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Google Drive',
+                      style: theme.textTheme.titleLarge?.copyWith(color: color),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      busy ? 'Wird verbunden' : 'Mit Google anmelden, fertig',
+                      style: theme.textTheme.bodyMedium?.copyWith(color: color),
+                    ),
+                  ],
+                ),
+              ),
+              if (busy)
+                SizedBox.square(
+                  dimension: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: color,
+                  ),
+                )
+              else
+                Icon(Icons.chevron_right_rounded, color: color),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
